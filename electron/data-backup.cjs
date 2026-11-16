@@ -84,14 +84,52 @@ function listSnapshots(root) {
 		});
 }
 
+/** Clear read-only flags in a tree. Fork fix (2026-11-17): folders copied
+ *  out of the OneDrive data folder keep OneDrive's read-only attribute, and
+ *  Windows then refuses to delete them — pruning failed and snapshots piled
+ *  up. Only the write bit matters on Windows. */
+function makeWritable(dir) {
+	let entries;
+	try {
+		entries = fs.readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return;
+	}
+	for (const e of entries) {
+		const full = path.join(dir, e.name);
+		if (e.isDirectory()) makeWritable(full);
+		try {
+			fs.chmodSync(full, e.isDirectory() ? 0o777 : 0o666);
+		} catch {
+			/* best effort: rmSync reports what stays */
+		}
+	}
+	try {
+		fs.chmodSync(dir, 0o777);
+	} catch {
+		/* best effort */
+	}
+}
+
+/** Drop old snapshots. One undeletable folder never stops the others, and
+ *  never fails the backup that was just taken; the failures are returned. */
 function prune(root, keep = KEEP) {
 	const snaps = listSnapshots(root);
-	if (snaps.length <= keep) return;
+	if (snaps.length <= keep) return [];
 	// Protect the newest snapshot that has the most chats.
 	let best = null;
 	for (const s of snaps) if (!best || s.chats >= best.chats) best = s;
 	const drop = snaps.slice(0, snaps.length - keep).filter((s) => s !== best);
-	for (const s of drop) fs.rmSync(s.dir, { recursive: true, force: true });
+	const failed = [];
+	for (const s of drop) {
+		try {
+			makeWritable(s.dir);
+			fs.rmSync(s.dir, { recursive: true, force: true });
+		} catch (err) {
+			failed.push(`${s.name}: ${err && err.message ? err.message : err}`);
+		}
+	}
+	return failed;
 }
 
 /** Take a snapshot if anything changed. Returns the folder, or null. */
@@ -105,10 +143,13 @@ function backupNow({ dataDir, authFile, root, now = Date.now(), keep = KEEP }) {
 	const tmp = `${dir}.partial`;
 	if (fs.existsSync(dataDir)) fs.cpSync(dataDir, tmp, { recursive: true });
 	else fs.mkdirSync(tmp, { recursive: true });
+	// The copy must stay deletable (OneDrive's read-only folders come along).
+	makeWritable(tmp);
 	if (fs.existsSync(authFile)) fs.copyFileSync(authFile, path.join(tmp, AUTH_COPY));
 	fs.writeFileSync(path.join(tmp, FINGERPRINT), fp);
 	fs.renameSync(tmp, dir); // a half-written copy never looks like a snapshot
-	prune(root, keep);
+	const failed = prune(root, keep);
+	if (failed.length) console.warn(`[backup] could not remove ${failed.length} old snapshot(s): ${failed.join("; ")}`);
 	return dir;
 }
 
