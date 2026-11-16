@@ -10,6 +10,7 @@
  * Pure: no runtime deps besides typebox.
  */
 import { Type, type Static } from "typebox";
+import { exerciseInputObject, exerciseInputProblems, exerciseResultForModel, gradeExercise, type ExerciseResponse, type ExerciseToolInput } from "./exercise.ts";
 
 export type StartMode = "brza" | "test" | "nula";
 export const START_MODES: readonly StartMode[] = ["brza", "test", "nula"];
@@ -30,7 +31,19 @@ export function startModeText(mode: StartMode): string {
 
 // ─── placement_test ────────────────────────────────────────────────────────
 
-export const PLACEMENT_QUESTION_KINDS = ["quiz", "short", "math", "code"] as const;
+export const PLACEMENT_QUESTION_KINDS = ["quiz", "short", "math", "code", "blanks", "order", "find-mistake", "match", "sql", "html"] as const;
+export type PlacementQuestionKind = (typeof PLACEMENT_QUESTION_KINDS)[number];
+
+/** Fork (2026-11-16): the kinds shaped like the lesson `exercise` tool — the
+ *  same fields, the same widgets on the test page, the same grading. */
+export const PLACEMENT_EXERCISE_KINDS = ["blanks", "order", "find-mistake", "match", "sql", "html"] as const;
+export type PlacementExerciseKind = (typeof PLACEMENT_EXERCISE_KINDS)[number];
+export function isPlacementExerciseKind(kind: string): kind is PlacementExerciseKind {
+	return (PLACEMENT_EXERCISE_KINDS as readonly string[]).includes(kind);
+}
+
+/** Kinds only the grader can score (no app verdict; "Ne znam" stays ungraded). */
+export const PLACEMENT_TEACHER_GRADED: ReadonlySet<PlacementQuestionKind> = new Set(["short", "code", "html"]);
 
 /** Fork (2026-11-11): the Coding questions contract — `program` started
  *  directly (no shell) from PATH, `code` on its stdin, the learner's code in
@@ -47,20 +60,47 @@ export type PlacementLanguage = (typeof PLACEMENT_LANGUAGES)[number];
 
 export const placementQuestionSchema = Type.Object({
 	id: Type.String({ minLength: 1, maxLength: 40, description: "Unique within the test, e.g. 'html-2'." }),
-	kind: Type.Union([Type.Literal("quiz"), Type.Literal("short"), Type.Literal("math"), Type.Literal("code")], {
-		description:
-			"quiz = multiple choice (app-graded); short = free short answer (YOU grade it from correctAnswer); math = a formula answer (app-graded, Wolfram when unsure); " +
-			"code = the learner writes a program (c / cpp / python) in an editor — publicTests run when they ask, the hidden tests run on submit and their results come back to you to grade.",
-	}),
-	language: Type.Optional(Type.Union([Type.Literal("c"), Type.Literal("cpp"), Type.Literal("python")], { description: "code: the language." })),
-	starterCode: Type.Optional(Type.String({ maxLength: 4_000, description: "code: optional starting code shown in the editor." })),
+	kind: Type.Union(
+		[
+			Type.Literal("quiz"), Type.Literal("short"), Type.Literal("math"), Type.Literal("code"),
+			Type.Literal("blanks"), Type.Literal("order"), Type.Literal("find-mistake"), Type.Literal("match"), Type.Literal("sql"), Type.Literal("html"),
+		],
+		{
+			description:
+				"quiz = multiple choice (app-graded); short = free short answer (YOU grade it from correctAnswer); math = a formula answer (app-graded, Wolfram when unsure); " +
+				"code = the learner writes a program (c / cpp / python) in an editor — publicTests run when they ask, the hidden tests run on submit and their results come back to you to grade. " +
+				"The lesson exercise formats, with the same fields as the `exercise` tool: blanks (`template` + `blanks`), order (`steps` in the correct order, shown shuffled), " +
+				"find-mistake (`lines` + `mistakeLine`; the learner also writes why), match (`pairs`), sql (`setupSql` + `referenceSql`; the learner runs queries on a real SQLite database), " +
+				"html (an HTML/CSS editor with a live preview). All app-graded with partial credit except html and the find-mistake reason, which you grade.",
+		},
+	),
+	language: Type.Optional(
+		Type.String({
+			description:
+				"code: REQUIRED, c / cpp / python. blanks / order / find-mistake / match: the code language when the items are code (sql, html, css, js, python, c, cpp, latex…) — omit for prose.",
+		}),
+	),
+	starterCode: Type.Optional(Type.String({ maxLength: 4_000, description: "code / sql / html: optional starting code shown in the editor (e.g. markup or a query to fix)." })),
 	publicTests: Type.Optional(placementTestsSchema),
 	tests: Type.Optional(placementTestsSchema),
 	question: Type.String({ minLength: 1, description: "Markdown; code in fenced blocks; math in $…$." }),
 	options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), value: Type.String() }), { description: "quiz: 3-5 options." })),
-	correctAnswer: Type.Union([Type.String(), Type.Array(Type.String())], {
-		description: "quiz: the correct option value(s). short: the model answer you will grade against. math: the expected answer in LaTeX. code: the model solution (Markdown with a fenced code block).",
-	}),
+	template: exerciseInputObject.properties.template,
+	blanks: exerciseInputObject.properties.blanks,
+	steps: exerciseInputObject.properties.steps,
+	lines: exerciseInputObject.properties.lines,
+	mistakeLine: exerciseInputObject.properties.mistakeLine,
+	pairs: exerciseInputObject.properties.pairs,
+	setupSql: exerciseInputObject.properties.setupSql,
+	referenceSql: exerciseInputObject.properties.referenceSql,
+	correctAnswer: Type.Optional(
+		Type.Union([Type.String(), Type.Array(Type.String())], {
+			description:
+				"quiz: the correct option value(s). short: the model answer you will grade against. math: the expected answer in LaTeX. code: the model solution (Markdown with a fenced code block). " +
+				"html: your model markup and what it must do (you grade against it). find-mistake: why that line is wrong (you grade the learner's reason against it). " +
+				"blanks / order / match / sql: omit — their fields are the key.",
+		}),
+	),
 });
 export type PlacementQuestion = Static<typeof placementQuestionSchema>;
 
@@ -80,6 +120,33 @@ export type PlacementTestInput = Static<typeof placementTestSchema>;
 
 export const MAX_PLACEMENT_QUESTIONS = 60;
 
+/** The lesson exercise an exercise-kind question is (validation, widgets, grading). */
+export function placementExercise(q: PlacementQuestion): ExerciseToolInput | null {
+	if (!isPlacementExerciseKind(q.kind)) return null;
+	const ex: ExerciseToolInput = {
+		type: "check",
+		nodeId: "test",
+		format: q.kind,
+		question: q.question,
+		explanation: typeof q.correctAnswer === "string" ? q.correctAnswer : "",
+	};
+	if (q.language) ex.language = q.language;
+	if (q.template !== undefined) ex.template = q.template;
+	if (q.blanks) ex.blanks = q.blanks;
+	if (q.steps) ex.steps = q.steps;
+	if (q.lines) ex.lines = q.lines;
+	if (q.mistakeLine !== undefined) ex.mistakeLine = q.mistakeLine;
+	if (q.pairs) ex.pairs = q.pairs;
+	if (q.setupSql !== undefined) ex.setupSql = q.setupSql;
+	if (q.referenceSql !== undefined) ex.referenceSql = q.referenceSql;
+	if (q.starterCode !== undefined) ex.starterCode = q.starterCode;
+	return ex;
+}
+
+const STARTER_KINDS: ReadonlySet<string> = new Set(["code", "sql", "html"]);
+// sql/html name their own language; accepted there (the exercise tool takes it too).
+const LANGUAGE_KINDS: ReadonlySet<string> = new Set(["code", "blanks", "order", "find-mistake", "match", "sql", "html"]);
+
 /** Authoring problems the model must fix. */
 export function placementTestProblems(input: PlacementTestInput): string[] {
 	const problems: string[] = [];
@@ -93,20 +160,27 @@ export function placementTestProblems(input: PlacementTestInput): string[] {
 		for (const q of t.questions) {
 			if (ids.has(q.id)) problems.push(`duplicate question id "${q.id}".`);
 			ids.add(q.id);
+			const ex = placementExercise(q);
+			const hasKey = typeof q.correctAnswer === "string" && q.correctAnswer.trim().length > 0;
 			if (q.kind === "quiz") {
 				const opts = q.options ?? [];
 				if (opts.length < 3 || opts.length > 5) problems.push(`question "${q.id}": a quiz needs 3-5 options.`);
 				const values = new Set(opts.map((o) => o.value));
-				const keys = Array.isArray(q.correctAnswer) ? q.correctAnswer : [q.correctAnswer];
+				const keys = q.correctAnswer === undefined ? [] : Array.isArray(q.correctAnswer) ? q.correctAnswer : [q.correctAnswer];
 				if (!keys.length || keys.some((k) => !values.has(k))) problems.push(`question "${q.id}": correctAnswer must be option value(s).`);
-			} else if (typeof q.correctAnswer !== "string" || !q.correctAnswer.trim()) problems.push(`question "${q.id}": needs a correctAnswer.`);
+			} else if (ex) {
+				// The lesson exercise's own checks; its `explanation` is our correctAnswer.
+				for (const p of exerciseInputProblems(ex)) if (!p.startsWith("explanation")) problems.push(`question "${q.id}": ${p}`);
+				if (q.kind === "html" && !hasKey) problems.push(`question "${q.id}": an html question needs correctAnswer — your model markup and what it must do.`);
+				if (q.kind === "find-mistake" && !hasKey) problems.push(`question "${q.id}": a find-mistake question needs correctAnswer — why that line is wrong.`);
+			} else if (!hasKey) problems.push(`question "${q.id}": needs a correctAnswer.`);
 			if (q.kind === "code") {
-				if (!q.language) problems.push(`question "${q.id}": a code question needs language (c / cpp / python).`);
+				if (!q.language || !(PLACEMENT_LANGUAGES as readonly string[]).includes(q.language)) problems.push(`question "${q.id}": a code question needs language (c / cpp / python).`);
 				if (!q.tests) problems.push(`question "${q.id}": a code question needs hidden tests.`);
 				if (!q.publicTests) problems.push(`question "${q.id}": a code question needs publicTests — a few example cases the learner can run.`);
-			} else if (q.tests || q.publicTests || q.starterCode || q.language) {
-				problems.push(`question "${q.id}": tests, publicTests, starterCode and language belong only to kind "code".`);
-			}
+			} else if (q.tests || q.publicTests) problems.push(`question "${q.id}": tests and publicTests belong only to kind "code".`);
+			if (q.starterCode !== undefined && !STARTER_KINDS.has(q.kind)) problems.push(`question "${q.id}": starterCode belongs only to code, sql and html.`);
+			if (q.language && !LANGUAGE_KINDS.has(q.kind)) problems.push(`question "${q.id}": language belongs only to code and the exercise formats (not quiz, short or math).`);
 		}
 	}
 	return problems;
@@ -128,7 +202,51 @@ export interface PlacementAnswer {
 	publicRuns?: number;
 	/** Photos attached to this question: 1-based positions in the answer's photos. */
 	photos?: number[];
+	/** Exercise kinds the app grades: the share of items right (0..1) — partial credit. */
+	score?: number;
+	/** Exercise kinds: the itemized result (which gaps, positions, pairs; the query's rows; the markup). */
+	exercise?: Record<string, unknown>;
+	/** find-mistake: the learner's reason, for the grader. */
+	why?: string;
 }
+
+/** Grade one exercise-kind answer (an sql response arrives already run against the reference). */
+export function placementExerciseAnswer(q: PlacementQuestion, response: ExerciseResponse, why?: string): PlacementAnswer {
+	const ex = placementExercise(q);
+	if (!ex) throw new Error(`question "${q.id}" is not an exercise kind`);
+	const result = gradeExercise(ex, response);
+	const out: PlacementAnswer = { qid: q.id, value: "", exercise: exerciseResultForModel(ex, response, result) };
+	if (result.graded !== false) {
+		out.correct = result.correct;
+		out.score = Math.round(result.score * 100) / 100;
+	}
+	if (q.kind === "find-mistake" && why?.trim()) out.why = why.trim();
+	return out;
+}
+
+/** Has the learner worked on this exercise-kind question? A response is
+ *  stored only once they change something (order starts shuffled). */
+export function placementExerciseStarted(response: ExerciseResponse | undefined | null): boolean {
+	if (!response) return false;
+	switch (response.format) {
+		case "blanks":
+			return response.values.some((v) => v.trim().length > 0);
+		case "order":
+			return true;
+		case "find-mistake":
+			return response.line >= 1;
+		case "match":
+			return response.picks.some((p) => p >= 0);
+		case "sql":
+			return response.query.trim().length > 0;
+		case "html":
+			return response.code.trim().length > 0;
+		case "math":
+			return response.latex.trim().length > 0;
+	}
+}
+
+const points = (n: number) => String(Math.round(n * 100) / 100);
 
 /** One run of a question's tests, as the grader and the page see it. */
 export interface CodeRunSummary {
@@ -143,8 +261,8 @@ export interface CodeRunSummary {
 const clip = (t: string, n = 3_000) => (t.length > n ? `${t.slice(0, n)}… [cut]` : t);
 
 export function quizCorrect(q: PlacementQuestion, chosen: readonly string[]): boolean {
-	const keys = Array.isArray(q.correctAnswer) ? q.correctAnswer : [q.correctAnswer];
-	return chosen.length === keys.length && keys.every((k) => chosen.includes(k));
+	const keys = q.correctAnswer === undefined ? [] : Array.isArray(q.correctAnswer) ? q.correctAnswer : [q.correctAnswer];
+	return keys.length > 0 && chosen.length === keys.length && keys.every((k) => chosen.includes(k));
 }
 
 /** The test result the prober reads (the answer's text), per topic. */
@@ -155,15 +273,21 @@ export function placementAnswerText(test: PlacementTestInput, answers: readonly 
 		note:
 			"short answers are ungraded: grade them yourself against correctAnswer from your placement_test call. code answers: the code is in `answer`, " +
 			"`hiddenTests` is the result of your hidden tests (exit 0 = all passed) — grade with it and by reading the code (partial credit is yours to give). " +
+			"blanks / order / find-mistake / match / sql are graded by the app: `result` itemizes what was wrong and `score` is the share of items right — partial credit, it counts toward the topic score. " +
+			"html answers (`result.code`) are yours to grade against correctAnswer (the learner saw a live preview). A find-mistake `why` is the learner's reason: check it against correctAnswer — the right line with a wrong or missing reason is not full credit. " +
+			"`autoGraded` sums the app-graded scores. " +
 			"`photos` are 1-based positions among the attached photos (each photo is sent once, even when two answers share it); a drawing from the Drawing pad, if any, is attached BEFORE the photos and is not counted in those positions. Then call placement_result.",
 		topics: test.topics.map((t) => {
 			const qs = t.questions.map((q) => {
 				const a = by.get(q.id);
+				const result = a && !a.dontKnow && a.exercise;
 				return {
 					qid: q.id,
 					kind: q.kind,
-					answer: a?.dontKnow ? "(ne znam)" : (a?.value ?? "(bez odgovora)"),
+					...(result ? { result } : { answer: a?.dontKnow ? "(ne znam)" : (a?.value ?? "(bez odgovora)") }),
 					...(a?.correct !== undefined ? { correct: a.correct } : {}),
+					...(a?.score !== undefined ? { score: a.score } : {}),
+					...(a?.why ? { why: a.why } : {}),
 					...(a?.checkedBy ? { checkedBy: "Wolfram|Alpha" } : {}),
 					...(q.kind === "code" && a?.hidden
 						? { hiddenTests: { status: a.hidden.status, exitCode: a.hidden.exitCode, ...(a.hidden.timedOut ? { timedOut: true } : {}), output: clip(a.hidden.stdout), errors: clip(a.hidden.stderr, 1_500) } }
@@ -173,7 +297,8 @@ export function placementAnswerText(test: PlacementTestInput, answers: readonly 
 				};
 			});
 			const graded = qs.filter((q) => "correct" in q);
-			return { topic: t.id, title: t.title, autoGraded: `${graded.filter((q) => q.correct).length}/${graded.length}`, questions: qs };
+			const got = graded.reduce((sum, q) => sum + (q.score ?? (q.correct ? 1 : 0)), 0);
+			return { topic: t.id, title: t.title, autoGraded: `${points(got)}/${graded.length}`, questions: qs };
 		}),
 	});
 }
@@ -190,7 +315,11 @@ export const placementResultSchema = Type.Object({
 		Type.Object({
 			id: Type.String({ description: "The topic id from placement_test." }),
 			title: Type.String(),
-			score: Type.Number({ minimum: 0, maximum: 100, description: "Percent right in this topic (your grading of short answers included)." }),
+			score: Type.Number({
+				minimum: 0,
+				maximum: 100,
+				description: "Percent right in this topic: the app-graded questions with their partial credit (`score`), plus your grading of short, code and html answers and find-mistake reasons.",
+			}),
 			proposal: Type.Union([Type.Literal("znam"), Type.Literal("ponoviti"), Type.Literal("ucim")], { description: "znam = already known (skip); ponoviti = known but shaky (quick review); ucim = learn from the start." }),
 			note: Type.Optional(Type.String({ maxLength: 300, description: "One short line: what showed this." })),
 		}),

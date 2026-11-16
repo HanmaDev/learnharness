@@ -307,7 +307,7 @@ const HINT: Record<ExerciseToolInput["format"], string> = {
 const MAX_SHOWN_ROWS = 50;
 
 /** Run his query and the reference against fresh copies of the database and compare. */
-async function gradeSqlResponse(input: ExerciseToolInput, query: string): Promise<ExerciseResponse> {
+export async function gradeSqlResponse(input: ExerciseToolInput, query: string): Promise<ExerciseResponse> {
 	const setup = input.setupSql ?? "";
 	const [got, ref] = await Promise.all([runSql(setup, query), runSql(setup, input.referenceSql ?? "")]);
 	if (!got.ok) return { format: "sql", query, matched: false, columns: [], rows: [], error: got.error, expectedRows: ref.ok ? ref.rows.length : undefined };
@@ -325,7 +325,7 @@ async function gradeSqlResponse(input: ExerciseToolInput, query: string): Promis
 	return { format: "sql", query, ...verdict, columns: got.columns, rows: got.rows.slice(0, MAX_SHOWN_ROWS), expectedRows: ref.ok ? ref.rows.length : undefined };
 }
 
-function initialResponse(input: ExerciseToolInput, seed: string): ExerciseResponse | null {
+export function initialResponse(input: ExerciseToolInput, seed: string): ExerciseResponse | null {
 	switch (input.format) {
 		case "blanks":
 			return { format: "blanks", values: (input.blanks ?? []).map(() => "") };
@@ -348,7 +348,7 @@ function initialResponse(input: ExerciseToolInput, seed: string): ExerciseRespon
 
 // ─── blanks ─────────────────────────────────────────────────────────────────
 
-function BlanksField({ input, values, onChange, onSubmit }: { input: ExerciseToolInput; values: string[]; onChange: (v: string[]) => void; onSubmit: () => void }) {
+export function BlanksField({ input, values, onChange, onSubmit }: { input: ExerciseToolInput; values: string[]; onChange: (v: string[]) => void; onSubmit: () => void }) {
 	const segments = useMemo(() => templateSegments(input.template ?? ""), [input.template]);
 	const code = !!input.language;
 	return (
@@ -391,7 +391,7 @@ function BlanksField({ input, values, onChange, onSubmit }: { input: ExerciseToo
 
 // ─── order ──────────────────────────────────────────────────────────────────
 
-function OrderField({ input, order, onChange }: { input: ExerciseToolInput; order: number[]; onChange: (o: number[]) => void }) {
+export function OrderField({ input, order, onChange }: { input: ExerciseToolInput; order: number[]; onChange: (o: number[]) => void }) {
 	const steps = input.steps ?? [];
 	const [dragFrom, setDragFrom] = useState<number | null>(null);
 	const move = (from: number, to: number) => {
@@ -445,7 +445,7 @@ function OrderField({ input, order, onChange }: { input: ExerciseToolInput; orde
 
 // ─── find the mistake ───────────────────────────────────────────────────────
 
-function MistakeField({ input, line, onChange }: { input: ExerciseToolInput; line: number; onChange: (l: number) => void }) {
+export function MistakeField({ input, line, onChange }: { input: ExerciseToolInput; line: number; onChange: (l: number) => void }) {
 	return (
 		<div data-testid="exercise-lines" role="radiogroup" className="overflow-x-auto rounded-lg border bg-muted/40 py-1">
 			{(input.lines ?? []).map((text, i) => (
@@ -474,7 +474,7 @@ function MistakeField({ input, line, onChange }: { input: ExerciseToolInput; lin
 
 const PAIR_COLORS = ["bg-sky-500", "bg-[#f59e0b]", "bg-emerald-500", "bg-fuchsia-500", "bg-orange-500", "bg-teal-500", "bg-rose-500", "bg-lime-500", "bg-indigo-500", "bg-yellow-500"];
 
-function MatchField({ input, toolCallId, picks, onChange }: { input: ExerciseToolInput; toolCallId: string; picks: number[]; onChange: (p: number[]) => void }) {
+export function MatchField({ input, toolCallId, picks, onChange }: { input: ExerciseToolInput; toolCallId: string; picks: number[]; onChange: (p: number[]) => void }) {
 	const pairs = input.pairs ?? [];
 	const rightOrder = useMemo(() => exerciseShuffle(pairs.length, `${toolCallId}:match`), [pairs.length, toolCallId]);
 	const [active, setActive] = useState<number | null>(null);
@@ -558,7 +558,7 @@ export function ResultTable({ columns, rows, testId }: { columns: string[]; rows
 	);
 }
 
-function SqlField({ input, query, onChange }: { input: ExerciseToolInput; query: string; onChange: (q: string) => void }) {
+export function SqlField({ input, query, onChange }: { input: ExerciseToolInput; query: string; onChange: (q: string) => void }) {
 	const [run, setRun] = useState<SqlRun | null>(null);
 	const [running, setRunning] = useState(false);
 	const [schema, setSchema] = useState<Array<{ table: string; columns: string[]; rows: number }>>([]);
@@ -649,7 +649,7 @@ export function LivePreview({ code, minHeight = 120 }: { code: string; minHeight
 	);
 }
 
-function HtmlField({ code, onChange }: { code: string; onChange: (c: string) => void }) {
+export function HtmlField({ code, onChange }: { code: string; onChange: (c: string) => void }) {
 	return (
 		<div data-testid="exercise-html" className="grid gap-2 lg:grid-cols-2">
 			<CodeEditor language="html" value={code} onChange={onChange} ariaLabel="Your HTML" minHeight={160} testId="exercise-html-editor" />

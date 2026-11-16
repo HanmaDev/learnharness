@@ -2,10 +2,11 @@
 /**
  * Fork (placement): the dock for the two placement question tools.
  *  - placement_test: a launcher card; the test opens as a full page — every
- *    topic, quiz / short / math questions, "Ne znam" per question, progress
- *    saved on this device so you can stop and continue. Quiz and math are
- *    graded here (math by the app's check, Wolfram when unsure); short
- *    answers go to the teacher.
+ *    topic, quiz / short / math / code questions and the lesson exercise
+ *    formats (blanks, order, find-mistake, match, sql, html — the lesson
+ *    widgets), "Ne znam" per question, progress saved on this device so you
+ *    can stop and continue. Quiz, math and the exercise formats are graded
+ *    here (partial credit); short, code and html go to the teacher.
  *  - placement_result: per-topic score and the teacher's proposal (Znam /
  *    Ponoviti / Učim od početka) — change any, then confirm.
  * Both answer as kind "ask" with the JSON text from core/placement.ts.
@@ -21,13 +22,23 @@ import { ChatActionsContext } from "@/components/chat-actions-context";
 import { CodeEditor } from "@/components/code-editor";
 import { PhotoTray, usePhotoAttachments } from "@/components/photo-attach";
 import type { PrepareBuiltinSubmission } from "@/components/plugin-submission-adapters";
+import { BlanksField, gradeSqlResponse, HtmlField, initialResponse, MatchField, MistakeField, OrderField, SqlField } from "@/components/exercise-form";
 import {
 	PLACEMENT_DECISION_LABELS,
 	PLACEMENT_DECISIONS,
+	PLACEMENT_TEACHER_GRADED,
 	MAX_PHOTOS_PER_SUBMISSION,
+	isPlacementExerciseKind,
 	placementAnswerText,
 	placementDecisionText,
+	placementExercise,
+	placementExerciseAnswer,
+	placementExerciseStarted,
+	parseQuestionInput,
 	quizCorrect,
+	type ExerciseResponse,
+	type PlacementExerciseKind,
+	type PlacementLanguage,
 	type PlacementAnswer,
 	type PlacementDecision,
 	type PlacementResultInput,
@@ -41,11 +52,16 @@ import {
 const draftKey = (id: string) => `lh:placement:${id}`;
 
 /** Esc closes the page — claimed here, so it never reaches the chat's
- *  abort chain (which would offer to discard the whole test). */
+ *  abort chain (which would offer to discard the whole test). An Esc an
+ *  editor already used (closing its suggestion list) only does that. */
 function useEscapeClose(onClose: () => void) {
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key !== "Escape") return;
+			if (e.defaultPrevented) {
+				e.stopPropagation();
+				return;
+			}
 			e.preventDefault();
 			e.stopPropagation();
 			onClose();
@@ -87,7 +103,10 @@ export function PlacementDock({
 	const [open, setOpen] = useState(false);
 	const [talk, setTalk] = useState<string | null>(null);
 	const isTest = tool === "placement_test";
-	const test = input as PlacementTestInput;
+	// The stored call keeps the model's RAW arguments; the tool validated them
+	// after TypeBox's conversion (8 → "8", "2" → 2). Grade what was validated.
+	const parsed = useMemo(() => parseQuestionInput(tool, input) ?? input, [tool, input]);
+	const test = parsed as PlacementTestInput;
 	const total = isTest ? test.topics.reduce((n, t) => n + t.questions.length, 0) : 0;
 	return (
 		<div className="flex items-center gap-4 px-4 py-3" data-testid="placement-dock">
@@ -136,13 +155,92 @@ export function PlacementDock({
 				(isTest ? (
 					<PlacementTestPage test={test} toolCallId={toolCallId} onClose={() => setOpen(false)} onSubmit={onSubmit} onPrepare={onPrepare} />
 				) : (
-					<PlacementResultPage result={input as PlacementResultInput} onClose={() => setOpen(false)} onSubmit={onSubmit} />
+					<PlacementResultPage result={parsed as PlacementResultInput} onClose={() => setOpen(false)} onSubmit={onSubmit} />
 				))}
 		</div>
 	);
 }
 
-type Draft = Record<string, { value: string | string[]; dontKnow?: boolean; publicRuns?: number; photos?: string[] }>;
+type Draft = Record<string, {
+	value: string | string[];
+	dontKnow?: boolean;
+	publicRuns?: number;
+	photos?: string[];
+	/** Exercise kinds: the widget's state, stored once the learner changes something. */
+	response?: ExerciseResponse;
+	/** find-mistake: why the chosen line is wrong. */
+	why?: string;
+}>;
+
+const EXERCISE_HINTS: Record<PlacementExerciseKind, string> = {
+	blanks: "Popuni praznine (Tab prelazi na sledeću).",
+	order: "Poređaj korake: prevuci ih ili koristi strelice.",
+	"find-mistake": "Klikni pogrešnu liniju i napiši zašto je pogrešna.",
+	match: "Klikni stavku levo, pa njen par desno.",
+	sql: "Napiši upit i pokreni ga na bazi (Ctrl+Enter) koliko god puta želiš. Ocenjuje se rezultat.",
+	html: "Piši HTML/CSS — pregled se osvežava dok kucaš.",
+};
+
+/** Fork (2026-11-16): a lesson exercise format inside the test — the same
+ *  widgets as in lessons; graded on submit (core/placement.ts). */
+export function ExerciseQuestion({ toolCallId, q, response, why, disabled, onChange, onWhy }: {
+	toolCallId: string;
+	q: PlacementQuestion;
+	response: ExerciseResponse | undefined;
+	why: string;
+	disabled?: boolean;
+	onChange: (response: ExerciseResponse) => void;
+	onWhy: (why: string) => void;
+}) {
+	const ex = useMemo(() => placementExercise(q), [q]);
+	const seed = `${toolCallId}:${q.id}`;
+	const shown = useMemo(() => response ?? (ex ? initialResponse(ex, seed) : null), [response, ex, seed]);
+	// Tab walks this question's own fields (gaps, steps, lines, items, the
+	// reason), as in lessons: the app turns window-level Tab into its field cycle.
+	const rootRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key !== "Tab" || e.altKey || e.ctrlKey || e.metaKey) return;
+			const root = rootRef.current;
+			if (!root || !root.contains(document.activeElement)) return;
+			const fields = [...root.querySelectorAll<HTMLElement>("[data-exercise-focus]")];
+			if (fields.length === 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			const at = fields.findIndex((f) => f === document.activeElement || f.contains(document.activeElement));
+			const next = fields[(at + (e.shiftKey ? fields.length - 1 : 1)) % fields.length] ?? fields[0]!;
+			next.focus();
+		};
+		document.addEventListener("keydown", onKey);
+		return () => document.removeEventListener("keydown", onKey);
+	}, []);
+	if (!ex || !shown) return null;
+	return (
+		<div ref={rootRef} className={cn("flex flex-col gap-2 font-ui", disabled && "pointer-events-none")} inert={disabled || undefined} data-testid="placement-exercise" data-kind={q.kind}>
+			<p className="text-xs text-muted-foreground">{EXERCISE_HINTS[q.kind as PlacementExerciseKind]}</p>
+			{shown.format === "blanks" && <BlanksField input={ex} values={shown.values} onChange={(values) => onChange({ format: "blanks", values })} onSubmit={() => {}} />}
+			{shown.format === "order" && <OrderField input={ex} order={shown.order} onChange={(order) => onChange({ format: "order", order })} />}
+			{shown.format === "find-mistake" && (
+				<>
+					<MistakeField input={ex} line={shown.line} onChange={(line) => onChange({ format: "find-mistake", line })} />
+					<textarea
+						value={why}
+						onChange={(e) => onWhy(e.target.value)}
+						data-exercise-focus=""
+						rows={2}
+						placeholder="Zašto je ta linija pogrešna?"
+						aria-label={`Zašto: ${q.id}`}
+						data-testid="placement-why"
+						className="w-full resize-y rounded-md border border-border bg-background px-3 py-2 font-prose text-base outline-none focus:border-foreground/40!"
+					/>
+				</>
+			)}
+			{shown.format === "match" && <MatchField input={ex} toolCallId={seed} picks={shown.picks} onChange={(picks) => onChange({ format: "match", picks })} />}
+			{shown.format === "sql" && <SqlField input={ex} query={shown.query} onChange={(query) => onChange({ format: "sql", query, matched: false, columns: [], rows: [] })} />}
+			{shown.format === "html" && <HtmlField code={shown.code} onChange={(code) => onChange({ format: "html", code })} />}
+		</div>
+	);
+}
 
 const LANGUAGE_LABELS: Record<string, string> = { c: "C", cpp: "C++", python: "Python" };
 
@@ -183,7 +281,7 @@ function CodeQuestion({ toolCallId, q, value, disabled, onChange, onRan }: {
 		<div data-testid="placement-code">
 			<p className="mb-1 font-ui text-xs uppercase tracking-wider text-muted-foreground">{LANGUAGE_LABELS[q.language ?? ""] ?? q.language}</p>
 			<div className={cn("rounded-md border border-border bg-background", disabled && "pointer-events-none opacity-60")}>
-				<CodeEditor value={value} onChange={onChange} language={q.language ?? "cpp"} onRun={() => void runPublic()} minHeight={180} ariaLabel={`Kod: ${q.id}`} testId="placement-code-editor" />
+				<CodeEditor value={value} onChange={onChange} language={(q.language as PlacementLanguage | undefined) ?? "cpp"} onRun={() => void runPublic()} minHeight={180} ariaLabel={`Kod: ${q.id}`} testId="placement-code-editor" />
 			</div>
 			<div className="mt-2 flex flex-wrap items-center gap-3">
 				<button
@@ -277,7 +375,9 @@ function PlacementTestPage({ test, toolCallId, onClose, onSubmit, onPrepare }: {
 	const all = useMemo(() => test.topics.flatMap((t) => t.questions), [test]);
 	const answered = all.filter((q) => {
 		const d = draft[q.id];
-		return d?.dontKnow || (Array.isArray(d?.value) ? d.value.length > 0 : !!String(d?.value ?? "").trim());
+		if (d?.dontKnow) return true;
+		if (isPlacementExerciseKind(q.kind)) return placementExerciseStarted(d?.response) || !!d?.why?.trim();
+		return Array.isArray(d?.value) ? d.value.length > 0 : !!String(d?.value ?? "").trim();
 	}).length;
 	const set = (qid: string, v: Partial<Draft[string]>) => setDraft((d) => ({ ...d, [qid]: { value: d[qid]?.value ?? "", ...d[qid], ...v } }));
 
@@ -303,67 +403,101 @@ function PlacementTestPage({ test, toolCallId, onClose, onSubmit, onPrepare }: {
 			return;
 		}
 		setGrading(true);
-		const answers: PlacementAnswer[] = [];
-		for (const q of all) {
-			const d = draft[q.id];
-			if (!d || d.dontKnow) {
-				// short and code are graded by the teacher, never auto-scored.
-				answers.push({ qid: q.id, value: "", dontKnow: true, ...(q.kind !== "short" && q.kind !== "code" ? { correct: false } : {}) });
-				continue;
-			}
-			if (q.kind === "quiz") {
-				const chosen = Array.isArray(d.value) ? d.value : [d.value];
-				answers.push({ qid: q.id, value: chosen, correct: quizCorrect(q, chosen) });
-			} else if (q.kind === "math") {
-				const given = String(d.value);
-				let verdict = given.trim() ? await mathEquivalent(String(q.correctAnswer), given) : "different";
-				let by: "wolfram" | undefined;
-				if (verdict === "undecided") {
-					const w = await wolframVerdict(String(q.correctAnswer), given);
-					if (w !== "undecided") {
-						verdict = w;
-						by = "wolfram";
+		// Any unexpected error unlocks the page: answers stay in the draft.
+		try {
+			const answers: PlacementAnswer[] = [];
+			for (const q of all) {
+				const d = draft[q.id];
+				const ex = placementExercise(q);
+				// An exercise widget nobody touched (order starts shuffled) gives no answer.
+				const started = !ex || placementExerciseStarted(d?.response);
+				const extras = !!d?.why?.trim() || !!d?.photos?.length;
+				if (!d || d.dontKnow || (!started && !extras)) {
+					// short, code and html are graded by the teacher, never auto-scored.
+					answers.push({ qid: q.id, value: "", dontKnow: true, ...(!PLACEMENT_TEACHER_GRADED.has(q.kind) ? { correct: false } : {}) });
+					continue;
+				}
+				if (ex && (!started || !d.response)) {
+					// A reason or photos without the widget: they still reach the grader.
+					answers.push({
+						qid: q.id,
+						value: "(u zadatku ništa nije izabrano)",
+						...(!PLACEMENT_TEACHER_GRADED.has(q.kind) ? { correct: false, score: 0 } : {}),
+						...(d.why?.trim() ? { why: d.why.trim() } : {}),
+					});
+				} else if (ex && d.response) {
+					let response = d.response;
+					if (response.format === "sql") {
+						setStage(`Proveravam SQL upit (${q.id})…`);
+						try {
+							response = await gradeSqlResponse(ex, response.query);
+						} catch (e) {
+							// Never grade a check that didn't run: the test stays open, answers kept.
+							setStage(null);
+							setGrading(false);
+							setFailure(`SQL upit za pitanje ${q.id} nije proveren (${e instanceof Error ? e.message : String(e)}). Test nije predat — pokušaj ponovo.`);
+							return;
+						}
 					}
-				}
-				answers.push({ qid: q.id, value: given, ...(verdict !== "undecided" ? { correct: verdict === "equal" } : {}), ...(by ? { checkedBy: by } : {}) });
-				} else if (q.kind === "code") {
-				const code = String(d.value ?? "");
-				setStage(`Pokrećem skrivene testove (${q.id})…`);
-				const hidden = await runHidden(q.id, code);
-				if ("failed" in hidden) {
-					// Never grade a run that didn't happen: the test stays open, answers kept.
-					setStage(null);
-					setGrading(false);
-					setFailure(`Skriveni testovi za pitanje ${q.id} nisu pokrenuti (${hidden.failed}). Test nije predat — pokušaj ponovo.`);
-					return;
-				}
-				answers.push({ qid: q.id, value: code, hidden, ...(d.publicRuns ? { publicRuns: d.publicRuns } : {}) });
-			} else answers.push({ qid: q.id, value: String(d.value) });
+					answers.push(placementExerciseAnswer(q, response, d.why));
+				} else if (q.kind === "quiz") {
+					const chosen = Array.isArray(d.value) ? d.value : [d.value];
+					answers.push({ qid: q.id, value: chosen, correct: quizCorrect(q, chosen) });
+				} else if (q.kind === "math") {
+					const given = String(d.value);
+					let verdict = given.trim() ? await mathEquivalent(String(q.correctAnswer), given) : "different";
+					let by: "wolfram" | undefined;
+					if (verdict === "undecided") {
+						const w = await wolframVerdict(String(q.correctAnswer), given);
+						if (w !== "undecided") {
+							verdict = w;
+							by = "wolfram";
+						}
+					}
+					answers.push({ qid: q.id, value: given, ...(verdict !== "undecided" ? { correct: verdict === "equal" } : {}), ...(by ? { checkedBy: by } : {}) });
+					} else if (q.kind === "code") {
+					const code = String(d.value ?? "");
+					setStage(`Pokrećem skrivene testove (${q.id})…`);
+					const hidden = await runHidden(q.id, code);
+					if ("failed" in hidden) {
+						// Never grade a run that didn't happen: the test stays open, answers kept.
+						setStage(null);
+						setGrading(false);
+						setFailure(`Skriveni testovi za pitanje ${q.id} nisu pokrenuti (${hidden.failed}). Test nije predat — pokušaj ponovo.`);
+						return;
+					}
+					answers.push({ qid: q.id, value: code, hidden, ...(d.publicRuns ? { publicRuns: d.publicRuns } : {}) });
+				} else answers.push({ qid: q.id, value: String(d.value) });
+			}
+			setStage(null);
+			// Photos: answered questions' only, in order, each distinct one once;
+			// every answer names its positions in that list.
+			const photos: string[] = [];
+			for (const a of answers) {
+				if (a.dontKnow) continue;
+				const ids = draft[a.qid]?.photos ?? [];
+				if (!ids.length) continue;
+				a.photos = ids.map((id) => {
+					const at = photos.indexOf(id);
+					if (at >= 0) return at + 1;
+					photos.push(id);
+					return photos.length;
+				});
+			}
+			const text = placementAnswerText(test, answers);
+			// The draft stays until the question actually leaves (the dock unmounts
+			// then); a refused/offline send keeps every answer and re-enables the button.
+			if (onPrepare) {
+				// v0.6.0's prepared path: an open Drawing pad sheet attaches here.
+				const question = { id: toolCallId, kind: "ask", question: test.title, mode: "text", options: [], createdAt: new Date().toISOString() } as QuestionData;
+				onPrepare({ question, isCurrent: () => true, capture: () => ({ text }), ...(photos.length ? { photos } : {}) });
+			} else onSubmit({ ...askAnswer(test.title, text), ...(photos.length ? { photos } : {}) });
+			setTimeout(() => setGrading(false), 2_000);
+		} catch (e) {
+			setStage(null);
+			setGrading(false);
+			setFailure(`Test nije predat (${e instanceof Error ? e.message : String(e)}). Odgovori su sačuvani — pokušaj ponovo.`);
 		}
-		setStage(null);
-		// Photos: answered questions' only, in order, each distinct one once;
-		// every answer names its positions in that list.
-		const photos: string[] = [];
-		for (const a of answers) {
-			if (a.dontKnow) continue;
-			const ids = draft[a.qid]?.photos ?? [];
-			if (!ids.length) continue;
-			a.photos = ids.map((id) => {
-				const at = photos.indexOf(id);
-				if (at >= 0) return at + 1;
-				photos.push(id);
-				return photos.length;
-			});
-		}
-		const text = placementAnswerText(test, answers);
-		// The draft stays until the question actually leaves (the dock unmounts
-		// then); a refused/offline send keeps every answer and re-enables the button.
-		if (onPrepare) {
-			// v0.6.0's prepared path: an open Drawing pad sheet attaches here.
-			const question = { id: toolCallId, kind: "ask", question: test.title, mode: "text", options: [], createdAt: new Date().toISOString() } as QuestionData;
-			onPrepare({ question, isCurrent: () => true, capture: () => ({ text }), ...(photos.length ? { photos } : {}) });
-		} else onSubmit({ ...askAnswer(test.title, text), ...(photos.length ? { photos } : {}) });
-		setTimeout(() => setGrading(false), 2_000);
 	};
 
 	/** A code question's hidden tests, run on the server from the stored call. */
@@ -462,6 +596,17 @@ function PlacementTestPage({ test, toolCallId, onClose, onSubmit, onPrepare }: {
 													disabled={d?.dontKnow}
 													onChange={(code) => set(q.id, { value: code })}
 													onRan={() => setDraft((dd) => ({ ...dd, [q.id]: { value: dd[q.id]?.value ?? q.starterCode ?? "", ...dd[q.id], publicRuns: (dd[q.id]?.publicRuns ?? 0) + 1 } }))}
+												/>
+											)}
+											{isPlacementExerciseKind(q.kind) && (
+												<ExerciseQuestion
+													toolCallId={toolCallId}
+													q={q}
+													response={d?.response}
+													why={d?.why ?? ""}
+													disabled={d?.dontKnow}
+													onChange={(response) => set(q.id, { response })}
+													onWhy={(why) => set(q.id, { why })}
 												/>
 											)}
 											<QuestionPhotos ids={d?.photos ?? []} disabled={d?.dontKnow} onChange={(ids) => set(q.id, { photos: ids })} />
@@ -573,7 +718,7 @@ export function PlacementSummary({ tool, output }: { tool: string; output: unkno
 		const j = JSON.parse(typeof text === "string" ? text : "{}") as { topics?: Array<{ autoGraded?: string }>; placementDecisions?: Array<{ decision: string }> };
 		if (j.topics) {
 			const [r, t] = j.topics.reduce(([a, b], x) => { const [p, q] = (x.autoGraded ?? "0/0").split("/").map(Number); return [a + (p || 0), b + (q || 0)]; }, [0, 0]);
-			line = `Test znanja predat · ${j.topics.length} ${j.topics.length % 10 >= 2 && j.topics.length % 10 <= 4 && (j.topics.length % 100 < 12 || j.topics.length % 100 > 14) ? "teme" : "tema"} · automatski ocenjeno ${r}/${t}`;
+			line = `Test znanja predat · ${j.topics.length} ${j.topics.length % 10 >= 2 && j.topics.length % 10 <= 4 && (j.topics.length % 100 < 12 || j.topics.length % 100 > 14) ? "teme" : "tema"} · automatski ocenjeno ${Math.round(r * 100) / 100}/${t}`;
 		}
 		if (j.placementDecisions) {
 			const c = (d: string) => j.placementDecisions!.filter((x) => x.decision === d).length;
