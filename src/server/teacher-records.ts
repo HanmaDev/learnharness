@@ -6,8 +6,7 @@
  */
 import { OUTCOME_LABELS, lastAttempt, resolveDate, toSerbianLatin, type ProblemEntry } from "../core";
 import type { MakeCardInput, ProblemEditInput, ProblemListInput } from "../agent/tools/aids.ts";
-import { draftProblem, toDraft } from "./card-generation.ts";
-import { applyCardAction, cardSettings } from "./cards.ts";
+import { makeCardsIn } from "./card-agent.ts";
 import { applyProblemAction, planProblem, problemLog } from "./problems.ts";
 import { stores } from "./stores.ts";
 
@@ -90,15 +89,8 @@ export function planStepsText(chatId: string): string {
 	return (chat?.tree?.nodes ?? []).map((n) => `${n.id}: ${toSerbianLatin(n.title)}`).join("\n");
 }
 
-export function makeCardsFor(chatId: string, cards: MakeCardInput[]): string {
-	const chat = stores.chatStore.getChat(chatId);
-	if (!chat) return "This course is gone.";
-	const nodeIds = new Set((chat.tree?.nodes ?? []).map((n) => n.id));
-	if (!nodeIds.size) return "This course has no plan steps yet, so cards can't be attached to a step. Make the plan first.";
-	const drafts = cards.map((c) => ({ nodeId: c.nodeId, tool: "explain" as const, question: c.front.trim(), correctAnswer: c.back.trim() }));
-	const problems = drafts.map((d, i) => [i + 1, draftProblem(d, nodeIds)] as const).filter(([, p]) => p);
-	if (problems.length) return `No cards added. Fix: ${problems.map(([i, p]) => `card ${i}: ${p}`).join("; ")}.`;
-	if (!applyCardAction(chat, { op: "add", drafts: drafts.map(toDraft) })) return "No cards added: the deck refused them.";
-	const off = !cardSettings().enabled ? " Note: Kartice are switched off in Settings, so they won't come up until the learner turns them on." : chat.cards?.enabled === false ? " Note: this course's deck is switched off in Kartice." : "";
-	return `Added ${drafts.length} card${drafts.length === 1 ? "" : "s"} to this course's deck (new, they come up in Kartice).${off}`;
+/** make_cards (fork, 2026-11-16: any deck, or a new named deck — see
+ *  server/card-agent.ts). */
+export function makeCardsFor(chatId: string, cards: MakeCardInput[], target: { deck?: string; newDeck?: string } = {}): string {
+	return makeCardsIn(chatId, { ...target, cards });
 }

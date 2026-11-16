@@ -67,7 +67,7 @@ import {
 	type SteerMessage,
 } from "../core/contracts.ts";
 import type { TurnInput, UserSteerInput } from "../core/input-events.ts";
-import { hasUnresolvedQuestion, endsInDismissal, endsInQuestionRecovery, newUserSteer, type LhMessage } from "../core/native-messages.ts";
+import { activeProblemOf, hasUnresolvedQuestion, endsInDismissal, endsInQuestionRecovery, newUserSteer, type LhMessage } from "../core/native-messages.ts";
 import { prepareSubmissionImages, submissionImagePolicyKey } from "./submission-images.ts";
 import { fireJobAbort, isJobLive } from "../agent/subagents/aborts.ts";
 import { stores, effectiveSettings } from "./stores.ts";
@@ -709,6 +709,14 @@ function restorePendingDeliveries(chatId: string): void {
 	}
 }
 
+/** The learner is mid-answer: an unanswered question call, or (fork,
+ *  2026-11-16) an active practice problem — a background result (demo,
+ *  figure, research) waits until the problem is concluded, never
+ *  interrupting the learner's work with an unasked turn. */
+export function awaitsLearner(record: { kind?: string; messages: LhMessage[] }): boolean {
+	return hasUnresolvedQuestion(record.messages) || (record.kind === "practice" && activeProblemOf(record.messages) !== null);
+}
+
 /**
  * Wait until the chat can take a wake turn: no turn in flight AND no
  * unanswered question call (the record's dangling question — the answer
@@ -720,14 +728,14 @@ async function waitForIdle(chatId: string): Promise<void> {
 	for (;;) {
 		const record = stores.chatStore.getChat(chatId);
 		if (!record || !(state().queues.get(chatId) ?? []).some((entry) => !entry.waking && !entry.deferred && !entry.handedTo)) return;
-		const blocked = isTurnRunning(chatId) || hasUnresolvedQuestion(record.messages);
+		const blocked = isTurnRunning(chatId) || awaitsLearner(record);
 		if (!blocked) {
 			await delay(GRACE_MS);
 			const recheck = stores.chatStore.getChat(chatId);
 			if (
 				!isTurnRunning(chatId) &&
 				recheck &&
-				!hasUnresolvedQuestion(recheck.messages)
+				!awaitsLearner(recheck)
 			) {
 				return;
 			}

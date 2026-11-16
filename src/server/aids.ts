@@ -11,6 +11,7 @@ import { effectiveSettings, stores } from "./stores.ts";
 import { agentAccessMode, webSearchEnabled } from "../core/settings-resolution.ts";
 import { searchProvider } from "./search.ts";
 import { makeCardsFor, planStepsText, problemEditFor, problemListText } from "./teacher-records.ts";
+import { cardEditFor, cardListText } from "./card-agent.ts";
 import type { AgentAids, MakeCardInput } from "../agent/tools/aids.ts";
 import { wolframAvailable, wolframLlmQuery } from "./wolfram.ts";
 import { fetchTranscript, transcriptMarkdown } from "./youtube.ts";
@@ -58,11 +59,15 @@ export function agentAids(chatId?: string): AgentAids {
 					// Fork (2026-11-09): the learner's records, changed on request.
 					problemList: (f) => problemListText(chatId, f),
 					problemEdit: (input) => problemEditFor(chatId, input),
-					// Cards live in a teaching course's deck; practice chats have no
-					// plan and no deck (Kartice skips them), so they don't get the tool.
+					// Cards (fork, 2026-11-16): every session has a deck — a course's
+					// on its plan steps, a practice session's on topic labels — and
+					// both agents may list and change cards in ANY deck (learner).
+					makeCards: (cards: MakeCardInput[], target) => makeCardsFor(chatId, cards, target),
 					...(stores.chatStore.getChat(chatId)?.kind === "practice"
-						? {}
-						: { makeCards: (cards: MakeCardInput[]) => makeCardsFor(chatId, cards), planSteps: safePlanSteps(chatId) }),
+						? { cardDeck: "practice" as const }
+						: { cardDeck: "course" as const, planSteps: safePlanSteps(chatId) }),
+					cardList: (input) => cardListText(chatId, input),
+					cardEdit: (input) => cardEditFor(chatId, input),
 				}
 			: {}),
 		...(wolframAvailable() ? { wolfram: (q: string, signal?: AbortSignal) => wolframLlmQuery(q, signal) } : {}),

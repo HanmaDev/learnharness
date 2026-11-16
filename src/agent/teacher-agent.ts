@@ -61,6 +61,8 @@ export type AgentKind = "prober" | "teacher" | "practice";
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
+	// Fork (2026-11-16): the display aids practice now carries too.
+	"show_image", "html_preview",
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE
@@ -402,7 +404,7 @@ export function createPracticeAgent(ctx: PracticeToolContext, opts: AgentBuildOp
 	// Explicit test registries bypass all builtin construction and contributions.
 	if (opts.tools !== undefined) return baseAgentOptions("practice", opts, Object.values(opts.tools));
 	const gate = createPracticeGate(ctx);
-	return baseAgentOptions("practice", opts, Object.values(practiceTools(ctx, gate)), undefined, { gate, graphNodes: ctx.graphNodes });
+	return baseAgentOptions("practice", opts, Object.values(practiceTools(ctx, gate, opts.toolToggles)), undefined, { gate, graphNodes: ctx.graphNodes });
 }
 
 export type ProberAgent = ReturnType<typeof createProberAgent>;

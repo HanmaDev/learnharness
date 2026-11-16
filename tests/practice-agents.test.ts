@@ -196,12 +196,23 @@ describe("target validation — names normalize to ids, unknowns reject", () => 
 // ── the registry + the agent ────────────────────────────────────────────────
 
 describe("the practice agent", () => {
-	it("bare registry: the session pair + the learner-filesystem set — no question, plan, or lesson tools", () => {
+	it("bare registry: the session pair + the learner-filesystem set + html_preview — no question, plan, or lesson tools", () => {
 		const tools = practiceTools(ctxOf([]));
 		assert.deepEqual(
 			Object.keys(tools).sort(),
-			["conclude", "find", "grep", "ls", "problem", "read"],
+			["conclude", "find", "grep", "html_preview", "ls", "problem", "read"],
 		);
+	});
+
+	it("fork (2026-11-16): the teacher's display aids, under the same Settings switches", () => {
+		const jobs = { chatId: "c1", jobStore: null as never, spawn: (() => {}) as never, searchAvailable: () => false };
+		const withImages = { ...ctxOf([]), chatStore: { ...ctxOf([]).chatStore, saveImageSnapshot: (() => "snap") as never }, jobs };
+		const all = practiceTools(withImages);
+		for (const name of ["show_image", "html_preview", "demo", "visual"]) assert.ok(all[name], `${name} armed`);
+		const off = practiceTools(withImages, undefined, { demo: false, show_image: false });
+		assert.equal(off.demo, undefined, "a switched-off tool stays off in practice");
+		assert.equal(off.show_image, undefined);
+		assert.ok(off.visual && off.html_preview && off.problem, "the rest and the session pair stay");
 	});
 
 	it("THE RARELY-NEEDED SET (owner round 10): jobs + map readers compose in when their roots are passed", () => {
@@ -209,11 +220,11 @@ describe("the practice agent", () => {
 		const graph = { chatStore: null as never, graphStore: null as never };
 		const tools = practiceTools({ ...ctxOf([]), jobs, graph });
 		// Both jobs remain available keylessly; the prober's two map
-		// readers stay behind their existing settings gate. Practice does
-		// not apply the teacher/prober user tool-toggle filter.
+		// readers stay behind their existing settings gate. Practice
+		// applies the user tool toggles only to the display aids (fork).
 		assert.deepEqual(
 			Object.keys(tools).sort(),
-			["conclude", "find", "grep", "list_propositions", "list_sessions", "ls", "pdf", "problem", "read", "research"],
+			["conclude", "demo", "find", "grep", "html_preview", "list_propositions", "list_sessions", "ls", "pdf", "problem", "read", "research", "visual"],
 		);
 		const withSearch = practiceTools({ ...ctxOf([]), jobs: { ...jobs, searchAvailable: () => true }, graph });
 		assert.ok(withSearch.research, "a live engine also keeps research");

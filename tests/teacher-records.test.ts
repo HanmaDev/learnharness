@@ -83,19 +83,21 @@ describe("teacher: cards", () => {
 });
 
 describe("teacher: which agents get the tools", () => {
-	it("a teaching session gets all three; a practice session gets the log tools but not make_cards", async () => {
+	it("teaching and practice sessions get the log and card tools (practice: its own deck); the prober gets none", async () => {
 		const { agentAids } = await import("../src/server/aids.ts");
 		const teach = agentAids(chat.id);
-		assert.ok(teach.problemList && teach.problemEdit && teach.makeCards);
+		assert.ok(teach.problemList && teach.problemEdit && teach.makeCards && teach.cardList && teach.cardEdit);
+		assert.equal(teach.cardDeck, "course");
 		const practice = chatStore.createChat("teacher records practice", "practice");
 		try {
 			const aids = agentAids(practice.id);
 			assert.ok(aids.problemList && aids.problemEdit, "practice manages the log");
-			assert.equal(aids.makeCards, undefined, "no deck in practice");
+			assert.ok(aids.makeCards && aids.cardList && aids.cardEdit, "practice has its own deck (fork, 2026-11-16)");
+			assert.equal(aids.cardDeck, "practice");
 		} finally {
 			fs.rmSync(path.join(PATHS.chats, `${practice.id}.json`), { force: true });
 		}
 		const prober = agentAids();
-		assert.equal(prober.problemEdit ?? prober.makeCards ?? prober.logProblem, undefined, "the prober gets none");
+		assert.equal(prober.problemEdit ?? prober.makeCards ?? prober.logProblem ?? prober.cardEdit, undefined, "the prober gets none");
 	});
 });

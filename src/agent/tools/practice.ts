@@ -28,12 +28,17 @@ import { activeProblemOf } from "../../core/native-messages.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
 import { concludeResult, invalidInputResult, problemResult } from "../tool-execute.ts";
 import { healEncodedArguments, healToolRecord } from "./heal.ts";
+import { createShowImageTool } from "./show-image.ts";
+import { createHtmlPreviewTool } from "./html-preview.ts";
+import { filterEnabledTools, type EnabledTools } from "../../core/pending.ts";
+import type { ChatStore } from "../../core/ports.ts";
 
 
 /** The record-reading context the gates need (the plan-tools idiom). */
 export interface PracticeToolContext {
 	chatId: string;
-	chatStore: { getChat(id: string): { messages: LhMessage[]; kind?: string } | null };
+	/** saveImageSnapshot (fork, 2026-11-16): present = show_image is armed. */
+	chatStore: { getChat(id: string): { messages: LhMessage[]; kind?: string } | null } & Partial<Pick<ChatStore, "saveImageSnapshot">>;
 	/** The WHOLE-graph node list, read fresh per pose (owner round 9 — the
 	 *  mastery-trace contract): targets validate against every proposition,
 	 *  not just the session's picks, so pickless sessions and future
@@ -243,17 +248,46 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 	};
 }
 
+/** A background-job tool that refuses while a problem is active (fork,
+ *  2026-11-16): its result would arrive mid-problem as an unasked turn. */
+function pauseOnly<T extends AgentTool<any>>(tool: T, gate: PracticeGate): T {
+	return {
+		...tool,
+		execute: (async (id: string, input: unknown, ...rest: unknown[]) => {
+			if (gate.problemActive) {
+				return invalidInputResult(tool.name, [
+					`not while a problem is active — ${tool.name} runs in the background and would interrupt the learner's work. Use it in the pause after the problem is concluded.`,
+				]);
+			}
+			return (tool.execute as (...a: unknown[]) => unknown)(id, input, ...rest);
+		}) as T["execute"],
+	};
+}
+
 /** The practice toolset (the practice agent's whole registry). */
-export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = createPracticeGate(ctx)): Record<string, AgentTool<any>> {
+export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = createPracticeGate(ctx), toggles?: EnabledTools): Record<string, AgentTool<any>> {
 	// ONE gate per turn, shared by native/plugin poses and conclude.
 	// THE RARELY-NEEDED SET (owner round 10): read/ls/find/grep over the
 	// learner's files (always — the same read-only set the teacher and
 	// prober carry), the research + pdf jobs (available without search
-	// keys; demo/visual stay teach-only), and
-	// the prober's map readers when the settings gate opened. None are
-	// toggle-filtered: problem/conclude are the session; these are
-	// exceptions the doctrine says to reach for rarely.
+	// keys), and the prober's map readers when the settings gate opened.
+	// These are not toggle-filtered: problem/conclude are the session; the
+	// rest are exceptions the doctrine says to reach for rarely.
 	const jobs = ctx.jobs ? jobTools(ctx.jobs) : null;
+	// Fork (2026-11-16, learner: practice may do what the teacher may): the
+	// teacher's display aids, under the same Settings tool switches. The
+	// background ones (demo, visual) run in the pause only: a job finishing
+	// mid-problem would wake the agent into an unrequested turn.
+	const saveImageSnapshot = ctx.chatStore.saveImageSnapshot?.bind(ctx.chatStore);
+	const aidsForDisplay = filterEnabledTools<AgentTool<any>>(
+		{
+			...(saveImageSnapshot ? { show_image: createShowImageTool({ chatId: ctx.chatId, chatStore: { saveImageSnapshot } }) } : {}),
+			html_preview: createHtmlPreviewTool(),
+			...(jobs?.demo ? { demo: pauseOnly(jobs.demo, gate) } : {}),
+			...(jobs?.visual ? { visual: pauseOnly(jobs.visual, gate) } : {}),
+		},
+		toggles,
+	);
 	// healToolRecord (owner, 2026-10-09 — the whitehead generalization):
 	// the standard argument heal over the WHOLE registry. problem/conclude
 	// keep their own (target-normalizing) prepareArguments as the composed
@@ -269,5 +303,6 @@ export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = cre
 		...(jobs ? { pdf: jobs.pdf! } : {}),
 		...(ctx.graph ? proberGraphTools(ctx.graph) : {}),
 		...aidTools(ctx.aids),
+		...aidsForDisplay,
 	});
 }

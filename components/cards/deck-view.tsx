@@ -38,7 +38,9 @@ export function courseName(title: string) {
 
 export function DeckView({ chatId, initialTab }: { chatId: string; initialTab: DeckTab }) {
 	const { view, error, review, setFlags, setEnabled } = useCourseCards(chatId);
-	const [tab, setTab] = useState<DeckTab>(initialTab);
+	// A named deck (fork, 2026-11-16) belongs to no lesson, so it has no mistake log.
+	const named = chatId.startsWith("deck_");
+	const [tab, setTab] = useState<DeckTab>(named && initialTab === "mistakes" ? "review" : initialTab);
 	const [newOpen, setNewOpen] = useState(false);
 
 	if (error && !view) return <Shell title="Kartice">{<p className="p-8 text-sm text-muted-foreground">Kartice ne mogu da se učitaju ({error}).</p>}</Shell>;
@@ -62,7 +64,7 @@ export function DeckView({ chatId, initialTab }: { chatId: string; initialTab: D
 		>
 			<div className="mx-auto w-full max-w-7xl px-8">
 				<div className="flex items-center gap-8 border-b border-border">
-					{TABS.map(([id, label]) => (
+					{TABS.filter(([id]) => !(named && id === "mistakes")).map(([id, label]) => (
 						<button
 							key={id}
 							type="button"
@@ -91,7 +93,7 @@ export function DeckView({ chatId, initialTab }: { chatId: string; initialTab: D
 				{tab === "review" && !off && <ReviewTab view={view} onReview={review} onShowAll={() => setTab("all")} />}
 				{tab === "all" && <AllTab view={view} onFlags={setFlags} onNew={() => setNewOpen(true)} />}
 				{tab === "schedule" && <ScheduleTab view={view} />}
-				{tab === "mistakes" && <MistakesTab chatId={chatId} />}
+				{tab === "mistakes" && !named && <MistakesTab chatId={chatId} />}
 			</div>
 			{newOpen && <NewCardsDialog chatId={chatId} view={view} onClose={() => setNewOpen(false)} />}
 		</Shell>
@@ -179,7 +181,7 @@ function ReviewTab({ view, onReview, onShowAll }: { view: CourseCardsView; onRev
 				previews={view.previews[card.id]}
 				onRate={(r, o) => void rate(r, o)}
 				busy={busy}
-				notesHref={`/notes/${encodeURIComponent(view.chatId)}#step-${encodeURIComponent(card.nodeId)}`}
+				notesHref={view.steps.length ? `/notes/${encodeURIComponent(view.chatId)}#step-${encodeURIComponent(card.nodeId)}` : undefined}
 			/>
 			<p className="mt-3 text-center font-ui text-[11px] text-muted-foreground/70">Tasteri 1–4 biraju ocenu · razmak ili Enter prihvata predlog</p>
 		</div>
@@ -208,6 +210,9 @@ function AllTab({ view, onFlags, onNew }: { view: CourseCardsView; onFlags: (id:
 	const [node, setNode] = useState("");
 	const now = Date.now();
 	const queued = new Set(view.queue.ids);
+	// A practice deck (fork, 2026-11-16) has no plan: its cards carry topic labels.
+	const topics = view.steps.length === 0;
+	const stepWord = topics ? "Tema" : "Korak";
 	const nodes = useMemo(() => {
 		const m = new Map<string, string>();
 		for (const c of view.cards) m.set(c.nodeId, toSerbianLatin(c.nodeTitle ?? c.nodeId));
@@ -265,10 +270,10 @@ function AllTab({ view, onFlags, onNew }: { view: CourseCardsView; onFlags: (id:
 					<select
 						value={node}
 						onChange={(e) => setNode(e.target.value)}
-						aria-label="Korak"
+						aria-label={stepWord}
 						className="h-10 cursor-pointer appearance-none rounded-md border border-border bg-background pr-8 pl-3 text-lg text-foreground outline-none"
 					>
-						<option value="">Korak: svi</option>
+						<option value="">{stepWord}: svi</option>
 						{nodes.map(([id, title]) => (
 							<option key={id} value={id}>
 								{title}
@@ -277,14 +282,14 @@ function AllTab({ view, onFlags, onNew }: { view: CourseCardsView; onFlags: (id:
 					</select>
 					<ChevronDownIcon className="pointer-events-none absolute top-1/2 right-2 size-4 -translate-y-1/2 text-muted-foreground" />
 				</span>
-				<button
+				{!topics && <button
 					type="button"
 					data-testid="new-cards"
 					onClick={onNew}
 					className="ml-auto flex h-10 cursor-pointer items-center gap-1.5 rounded-md border border-foreground/60! px-3 font-ui text-sm uppercase tracking-wider text-foreground hover:bg-accent"
 				>
 					<PlusIcon className="size-3.5" /> Nova pitanja
-				</button>
+				</button>}
 			</div>
 
 			<div className="mt-4 rounded-lg border border-border">
@@ -292,7 +297,7 @@ function AllTab({ view, onFlags, onNew }: { view: CourseCardsView; onFlags: (id:
 					<thead>
 						<tr className="border-b border-border font-ui text-xs uppercase tracking-wider text-muted-foreground">
 							<th className="px-4 py-3 text-left font-normal">Pitanje</th>
-							<th className="w-64 px-4 py-3 text-left font-normal">Korak</th>
+							<th className="w-64 px-4 py-3 text-left font-normal">{stepWord}</th>
 							<th className="w-32 px-4 py-3 text-left font-normal">Sledeće</th>
 							<th className="w-32 px-4 py-3 text-center font-normal">Ponavljanja</th>
 							<th className="w-28 px-4 py-3 text-center font-normal">Promašaji</th>

@@ -37,6 +37,34 @@ export interface CardState {
 	known?: boolean;
 	/** Removed from the deck (a tombstone, so a transcript card stays gone). */
 	deleted?: boolean;
+	/** Fork (2026-11-16): text an agent changed on the learner's request.
+	 *  The original stays in the record; removing this restores it. */
+	edit?: CardTextEdit;
+}
+
+/** A card's changed text: `question` is the front; `answer` is the back —
+ *  the model answer of a free-recall card, the explanation of a multiple-
+ *  choice one (its options stay). Exercise cards take a question only. */
+export interface CardTextEdit {
+	question?: string;
+	answer?: string;
+}
+
+/** The args field an `answer` edit replaces, per card kind (null = none). */
+export const CARD_ANSWER_FIELD: Record<CardTool, "correctAnswer" | "explanation" | null> = {
+	explain: "correctAnswer",
+	quiz: "explanation",
+	exercise: null,
+};
+
+/** The card's args with its stored text edit applied (a copy). */
+export function withCardEdit(tool: CardTool, args: Record<string, unknown>, edit: CardTextEdit | undefined): Record<string, unknown> {
+	if (!edit || (edit.question === undefined && edit.answer === undefined)) return args;
+	const out = { ...args };
+	if (edit.question !== undefined) out.question = edit.question;
+	const field = CARD_ANSWER_FIELD[tool];
+	if (edit.answer !== undefined && field) out[field] = edit.answer;
+	return out;
 }
 
 /** A card made on request, not asked in the chat. */
@@ -146,12 +174,15 @@ interface RawCard {
 	chatAnswer?: ChatAnswer;
 }
 
-/** Every card the course has (deleted ones excluded). */
-function rawCards(messages: readonly LhMessage[], cards: CourseCards | undefined): RawCard[] {
+/** Every card the course has (deleted ones excluded unless asked), with
+ *  any text edit applied. */
+function rawCards(messages: readonly LhMessage[], cards: CourseCards | undefined, includeDeleted = false): RawCard[] {
 	const answers = answersByCall(messages);
 	const out: RawCard[] = [];
 	for (const m of messages) {
 		if ((m as { role?: string }).role !== "assistant") continue;
+		// Only lesson questions from before "cards only on request" (fork).
+		if (((m as { timestamp?: number }).timestamp ?? 0) >= LESSON_CARDS_UNTIL) continue;
 		const content = (m as { content?: unknown }).content;
 		if (!Array.isArray(content)) continue;
 		for (const block of content as CallBlock[]) {
@@ -161,23 +192,46 @@ function rawCards(messages: readonly LhMessage[], cards: CourseCards | undefined
 			// Only questions the learner got to: answered (or skipped) ones.
 			// A rejected call has an error result; an open one has none yet.
 			if (!answers.has(block.id)) continue;
-			if (ownState(cards, block.id)?.deleted) continue;
+			if (!includeDeleted && ownState(cards, block.id)?.deleted) continue;
 			out.push({
 				id: block.id,
 				source: "chat",
 				tool: block.name as CardTool,
 				nodeId: args.nodeId,
-				args,
+				args: withCardEdit(block.name as CardTool, args, ownState(cards, block.id)?.edit),
 				createdAt: (m as { timestamp?: number }).timestamp ?? 0,
 				chatAnswer: answers.get(block.id),
 			});
 		}
 	}
 	for (const g of cards?.generated ?? []) {
-		if (ownState(cards, g.id)?.deleted) continue;
-		out.push({ id: g.id, source: "generated", tool: g.tool, nodeId: g.nodeId, args: g.args, createdAt: Date.parse(g.createdAt) || 0 });
+		if (!includeDeleted && ownState(cards, g.id)?.deleted) continue;
+		out.push({ id: g.id, source: "generated", tool: g.tool, nodeId: g.nodeId, args: withCardEdit(g.tool, g.args, ownState(cards, g.id)?.edit), createdAt: Date.parse(g.createdAt) || 0 });
 	}
 	return out;
+}
+
+/** Fork (2026-11-16, learner: "cards only if I ask"): questions asked in a
+ *  lesson after this moment no longer become cards on their own — cards come
+ *  only from requests (an agent's make_cards, Nova pitanja, a side answer's
+ *  card). The lesson questions already in the decks before it stay, with
+ *  their review history. */
+export const LESSON_CARDS_UNTIL = Date.parse("2026-11-16T21:45:00.000Z");
+
+/** A deleted card, for restoring (fork, 2026-11-16). */
+export interface DeletedCard {
+	id: string;
+	source: Card["source"];
+	tool: CardTool;
+	nodeId: string;
+	args: Record<string, unknown>;
+}
+
+/** The course's deleted cards (they can be restored). */
+export function deletedCards(messages: readonly LhMessage[], cards: CourseCards | undefined): DeletedCard[] {
+	return rawCards(messages, cards, true)
+		.filter((c) => ownState(cards, c.id)?.deleted)
+		.map(({ id, source, tool, nodeId, args }) => ({ id, source, tool, nodeId, args }));
 }
 
 /** A card's stored state — own keys only (a "__proto__" id is never a card). */

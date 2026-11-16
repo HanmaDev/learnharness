@@ -1,5 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { serverExecute } from "../tool-execute.ts";
 import { createWolframTool, type WolframQuery } from "./wolfram.ts";
 import { createYoutubeTool, type YoutubeFetch } from "./youtube.ts";
@@ -24,10 +24,17 @@ export interface AgentAids {
 	problemList?: (filter: ProblemListInput) => string;
 	/** Fork (2026-11-09): change Zadaci on the learner's instruction. */
 	problemEdit?: (input: ProblemEditInput) => string;
-	/** Fork (2026-11-09): add cards to this course's Kartice deck. */
-	makeCards?: (cards: MakeCardInput[]) => string;
+	/** Fork (2026-11-09): add cards to this session's Kartice deck. */
+	makeCards?: (cards: MakeCardInput[], target: { deck?: string; newDeck?: string }) => string;
 	/** This course's plan steps ("id: title" lines), for make_cards. */
 	planSteps?: string;
+	/** Fork (2026-11-16): the deck make_cards fills — a course (cards on plan
+	 *  steps) or a practice session (cards on short topic labels). */
+	cardDeck?: "course" | "practice";
+	/** Fork (2026-11-16): list any deck's cards (ids for card_edit). */
+	cardList?: (input: CardListInput) => string;
+	/** Fork (2026-11-16): delete / restore / suspend / known / edit text, in any deck. */
+	cardEdit?: (input: CardEditInput) => string;
 	/** Fork (2026-11-12): Settings → Web search ON — web_search + web_fetch,
 	 *  the live engine resolved per search (null = honestly unavailable). */
 	webSearch?: () => SearchProvider | null;
@@ -61,6 +68,21 @@ export interface MakeCardInput {
 	back: string;
 }
 
+export interface CardListInput {
+	deck?: string;
+	query?: string;
+	step?: string;
+	includeDeleted?: boolean;
+	offset?: number;
+}
+
+export type CardEditAction = "delete" | "restore" | "suspend" | "unsuspend" | "known" | "unknown" | "edit" | "revert";
+
+export interface CardEditInput {
+	deck?: string;
+	changes: Array<{ id: string; action: CardEditAction; front?: string; back?: string }>;
+}
+
 export interface LogProblemInput {
 	source: string;
 	reference: string;
@@ -81,7 +103,9 @@ export function aidTools(aids: AgentAids | undefined): Record<string, AgentTool<
 		...(aids?.trackerLookup ? { tracker_problem: createTrackerTool(aids.trackerLookup) } : {}),
 		...(aids?.problemList ? { problem_log_list: createProblemListTool(aids.problemList) } : {}),
 		...(aids?.problemEdit ? { problem_log_edit: createProblemEditTool(aids.problemEdit, aids.problemCategories ?? "") } : {}),
-		...(aids?.makeCards ? { make_cards: createMakeCardsTool(aids.makeCards, aids.planSteps ?? "") } : {}),
+		...(aids?.makeCards ? { make_cards: createMakeCardsTool(aids.makeCards, aids.planSteps ?? "", aids.cardDeck ?? "course") } : {}),
+		...(aids?.cardList ? { card_list: createCardListTool(aids.cardList) } : {}),
+		...(aids?.cardEdit ? { card_edit: createCardEditTool(aids.cardEdit) } : {}),
 		...(aids?.webSearch ? createWebTools(aids.webSearch) : {}),
 		...(aids?.systemAccess ? systemAccessTools() : {}),
 	};
@@ -196,9 +220,23 @@ function createProblemEditTool(edit: (i: ProblemEditInput) => string, categories
 }
 
 const makeCardsInput = Type.Object({
+	deck: Type.Optional(
+		Type.String({ description: "Another deck's id — a session or a named deck (card_list names them); omit for this session's deck." }),
+	),
+	newDeck: Type.Optional(
+		Type.String({
+			maxLength: 80,
+			description:
+				'The name of a NEW named deck to create and fill, e.g. "Integrali" — only when no existing deck fits (an existing deck with the same name is reused). Not together with deck.',
+		}),
+	),
 	cards: Type.Array(
 		Type.Object({
-			nodeId: Type.String({ description: "The plan step this card belongs to (an id from the list in this tool's description)." }),
+			nodeId: Type.String({
+				description:
+					"A course's deck: the plan step this card belongs to (an id from that course's plan steps — this course's are in this tool's description, another course's in card_list). " +
+					'A practice session\'s or a named deck: a short topic label (1-60 characters), e.g. "Smena promenljive"; reuse the same label for cards on the same topic.',
+			}),
 			front: Type.String({ minLength: 1, maxLength: 600, description: 'The question or situation, e.g. "Kako proveriš da li funkcija ima inverznu?". Markdown and LaTeX.' }),
 			back: Type.String({ minLength: 1, maxLength: 1500, description: "The answer or the trick, short and complete. Markdown and LaTeX." }),
 		}),
@@ -206,16 +244,89 @@ const makeCardsInput = Type.Object({
 	),
 });
 
-function createMakeCardsTool(make: (cards: MakeCardInput[]) => string, steps: string): AgentTool<typeof makeCardsInput> {
+function createMakeCardsTool(make: (cards: MakeCardInput[], target: { deck?: string; newDeck?: string }) => string, steps: string, deck: "course" | "practice"): AgentTool<typeof makeCardsInput> {
+	const own =
+		deck === "practice"
+			? "This practice session's own deck takes cards on short topic labels (no plan steps here)."
+			: steps
+				? `This course's plan steps:\n${steps}`
+				: "This course has no plan steps yet, so its own deck can't take cards: use another deck or a new named deck.";
 	return {
 		name: "make_cards",
 		label: "make_cards",
 		description:
-			"Add flashcards to this course's Kartice deck (spaced repetition; the learner reviews them in Kartice). Use it when the learner asks for cards " +
-			"(for example for the tricks or methods you went through), or offer it after a trick is learned. Each card: one idea, a precise front, a short complete back. " +
-			"They go straight into the deck as new cards; list them for the learner afterwards. " +
-			(steps ? `Plan steps:\n${steps}` : "This course has no plan steps yet, so cards cannot be made."),
+			"Add flashcards to a Kartice deck (spaced repetition; the learner reviews them in Kartice) — ONLY when the learner asks for cards; never on your own initiative, and don't offer them. " +
+			"By default they go to this session's deck; pass deck to use any other deck (card_list names them), or newDeck to create a named deck when no existing one fits. " +
+			"Each card: one idea, a precise front, a short complete back. They go straight into the deck as new cards; list them for the learner afterwards, saying which deck. " +
+			own,
 		parameters: makeCardsInput,
-		execute: serverExecute("make_cards", makeCardsInput, async ({ cards }) => make(cards)),
+		execute: serverExecute("make_cards", makeCardsInput, async ({ cards, deck: target, newDeck }) =>
+			make(cards, { ...(target ? { deck: target } : {}), ...(newDeck ? { newDeck } : {}) }),
+		),
+	};
+}
+
+const cardListInput = Type.Object({
+	deck: Type.Optional(Type.String({ description: "Another deck's id — a session or a named deck (from the deck list this tool prints); omit for this session's deck." })),
+	query: Type.Optional(Type.String({ maxLength: 100, description: "Only cards whose front, back or step/topic contains this text." })),
+	step: Type.Optional(Type.String({ description: "Only cards on this plan step id (or practice topic label)." })),
+	includeDeleted: Type.Optional(Type.Boolean({ description: "Also list deleted cards (to restore one)." })),
+	offset: Type.Optional(Type.Integer({ minimum: 0, description: "Skip this many matching cards (the list is paged, 40 at a time)." })),
+});
+
+function createCardListTool(list: (i: Static<typeof cardListInput>) => string): AgentTool<typeof cardListInput> {
+	return {
+		name: "card_list",
+		label: "card_list",
+		description:
+			"List the cards in a Kartice deck — this session's, or any other (teaching courses, practice sessions, named decks; the result names the other decks and their ids, and the deck's plan steps or topic labels). " +
+			"Each card: id, kind (free-recall / multiple-choice / exercise), plan step or topic, status (new, learning, review, suspended, known; DELETED with includeDeleted), " +
+			"reviews and lapses, and its front and back. Read it before card_edit, so you change exactly the cards the learner means.",
+		parameters: cardListInput,
+		execute: serverExecute("card_list", cardListInput, async (i) => list(i)),
+	};
+}
+
+const cardEditInput = Type.Object({
+	deck: Type.Optional(Type.String({ description: "Another deck's id — a session or a named deck (as card_list names it); omit for this session's deck. One deck per call." })),
+	changes: Type.Array(
+		Type.Object({
+			id: Type.String({ description: "The card id from card_list." }),
+			action: Type.Union(
+				[
+					Type.Literal("delete"), Type.Literal("restore"), Type.Literal("suspend"), Type.Literal("unsuspend"),
+					Type.Literal("known"), Type.Literal("unknown"), Type.Literal("edit"), Type.Literal("revert"),
+				],
+				{
+					description:
+						"delete = remove from the deck, like Kartice's Obriši (its history is kept; restore brings it back); restore = undo a delete; " +
+						"suspend / unsuspend = pause it (never due) / resume it; known / unknown = mark as already known (out of the queue) / put it back; " +
+						"edit = change its text (front and/or back), review history kept; revert = put the original text back after an edit.",
+				},
+			),
+			front: Type.Optional(Type.String({ maxLength: 1000, description: "edit: the new question (front). Markdown and LaTeX." })),
+			back: Type.Optional(
+				Type.String({
+					maxLength: 3000,
+					description:
+						"edit: the new back — the model answer of a free-recall card, or the explanation of a multiple-choice card (its options stay). Exercise cards have no editable back. Markdown and LaTeX.",
+				}),
+			),
+		}),
+		{ minItems: 1, maxItems: 50 },
+	),
+});
+
+function createCardEditTool(edit: (i: Static<typeof cardEditInput>) => string): AgentTool<typeof cardEditInput> {
+	return {
+		name: "card_edit",
+		label: "card_edit",
+		description:
+			"Change cards in a Kartice deck when the learner asks you to: delete, restore, suspend / unsuspend, mark known / unknown, edit the text, or revert an edit. " +
+			"Works on this session's deck or any other deck by id (from card_list). Up to 50 changes per call; each one is reported. " +
+			"Never change or delete cards on your own initiative; when the learner's request is vague (\"delete the bad ones\"), list the cards you mean and ask first. " +
+			"Afterwards tell the learner exactly what changed.",
+		parameters: cardEditInput,
+		execute: serverExecute("card_edit", cardEditInput, async (i) => edit(i)),
 	};
 }

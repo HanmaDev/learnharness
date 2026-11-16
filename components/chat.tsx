@@ -1738,7 +1738,8 @@ export function Chat({
 						</button>
 </Hint>
 					)}
-					{kind !== "practice" && <CardsDueChip chatId={chatId} />}
+					{/* Fork (2026-11-16): practice sessions have their own deck too. */}
+					<CardsDueChip chatId={chatId} />
 					{kind !== "practice" && planTree && <NotesChip chatId={chatId} />}
 					<SideChip count={sideTopics(sideThread.threads).open.length} active={sidePanelOpen} onClick={() => (sidePanelOpen ? closeSidePanel() : openSidePanel())} />
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills

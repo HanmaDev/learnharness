@@ -95,7 +95,8 @@ export function ReviewCard({
 		<div data-testid="review-card" className="rounded-lg border border-border bg-card/40">
 			<div className="flex items-center justify-between border-b border-border px-6 py-3 font-ui text-xs uppercase tracking-widest text-muted-foreground">
 				<span>
-					Korak ·{" "}
+					{/* A practice deck's card (fork, 2026-11-16) has a topic, not a plan step. */}
+					{card.nodeTitle === null ? "Tema" : "Korak"} ·{" "}
 					{notesHref ? (
 						<a href={notesHref} title="Beleške za ovaj korak" className="underline-offset-4 hover:text-foreground hover:underline">
 							{lat(card.nodeTitle ?? card.nodeId)}

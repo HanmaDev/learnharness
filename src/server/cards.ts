@@ -22,7 +22,9 @@ import {
 	type CourseDeckSummary,
 } from "../core";
 import { readSettings } from "../store/settings.ts";
+import { listStandaloneDecks } from "../store/decks.ts";
 import { stores } from "./stores.ts";
+import { deckKind, deckRecord, updateDeckCards, usesTopicLabels } from "./decks.ts";
 import { draftProblem, draftsToGenerated } from "./card-generation.ts";
 import type { CardDraft } from "../core";
 
@@ -56,13 +58,16 @@ export function courseCardsView(chat: ChatRecord, now = Date.now()): CourseCards
 	};
 }
 
-/** The sidebar overview: every teaching course with cards. */
+/** The sidebar overview: every session with cards — teaching courses, and
+ *  (fork, 2026-11-16) practice sessions whose agent made cards. */
 export function cardsOverview(now = Date.now()): { globalEnabled: boolean; settings: CardSettings; decks: CourseDeckSummary[] } {
 	const settings = cardSettings();
 	const decks: CourseDeckSummary[] = [];
-	for (const summary of stores.chatStore.listChats()) {
-		const chat = stores.chatStore.getChat(summary.id);
-		if (!chat || chat.kind === "practice") continue;
+	// Sessions first, then the standalone named decks (fork, 2026-11-16).
+	const ids = [...stores.chatStore.listChats().map((s) => s.id), ...listStandaloneDecks().map((d) => d.id)];
+	for (const id of ids) {
+		const chat = deckRecord(id);
+		if (!chat) continue;
 		const input = courseInput(chat, settings, now);
 		const cards = buildCards(input);
 		if (cards.length === 0) continue;
@@ -71,7 +76,7 @@ export function cardsOverview(now = Date.now()): { globalEnabled: boolean; setti
 		decks.push({
 			chatId: chat.id,
 			title: chat.title,
-			kind: chat.kind ?? "teach",
+			kind: deckKind(chat) === "deck" ? "deck" : (chat.kind ?? "teach"),
 			enabled: chat.cards?.enabled !== false,
 			total: cards.filter((c) => c.status !== "suspended" && c.status !== "known").length,
 			due: queue.dueCount,
@@ -91,7 +96,21 @@ export type CardAction =
 	| { op: "review"; cardId: string; rating: CardRating; correct?: boolean }
 	| { op: "flags"; cardId: string; suspended?: boolean; known?: boolean; deleted?: boolean }
 	| { op: "enabled"; enabled: boolean }
-	| { op: "add"; drafts: CardDraft[] };
+	| { op: "add"; drafts: CardDraft[] }
+	/** Fork (2026-11-16, agents only): change a card's text / restore the original. */
+	| { op: "edit"; cardId: string; question?: string; answer?: string }
+	| { op: "revert"; cardId: string };
+
+/** Practice decks and standalone decks have no plan: each card carries a
+ *  short topic label in its nodeId instead of a plan step (fork, 2026-11-16). */
+export const MAX_TOPIC_LABEL = 60;
+
+/** The step ids cards may use in this deck: plan steps, or (practice /
+ *  standalone decks) any short topic label. */
+export function deckNodeIds(chat: ChatRecord, wanted: readonly string[]): Set<string> {
+	if (usesTopicLabels(chat)) return new Set(wanted.filter((id) => id.trim().length > 0 && id.length <= MAX_TOPIC_LABEL));
+	return new Set((chat.tree?.nodes ?? []).map((n) => n.id));
+}
 
 /** Validate a POST body. */
 export function parseCardAction(body: unknown): CardAction | string {
@@ -132,14 +151,14 @@ export function parseCardAction(body: unknown): CardAction | string {
 /** Apply an action. Unknown card → false. */
 export function applyCardAction(chat: ChatRecord, action: CardAction, now = Date.now()): boolean {
 	if (action.op === "enabled") {
-		stores.chatStore.updateCards(chat.id, (c) => {
+		updateDeckCards(chat.id, (c) => {
 			if (action.enabled) delete c.enabled;
 			else c.enabled = false;
 		});
 		return true;
 	}
 	if (action.op === "add") {
-		const nodeIds = new Set((chat.tree?.nodes ?? []).map((n) => n.id));
+		const nodeIds = deckNodeIds(chat, action.drafts.map((d) => d.nodeId));
 		for (const d of action.drafts) {
 			const args = d.args;
 			const problem = draftProblem(
@@ -149,7 +168,7 @@ export function applyCardAction(chat: ChatRecord, action: CardAction, now = Date
 			if (problem) return false;
 		}
 		const generated = draftsToGenerated(action.drafts, now);
-		stores.chatStore.updateCards(chat.id, (c) => {
+		updateDeckCards(chat.id, (c) => {
 			c.generated = [...(c.generated ?? []), ...generated];
 		});
 		return true;
@@ -157,11 +176,23 @@ export function applyCardAction(chat: ChatRecord, action: CardAction, now = Date
 	if (RESERVED_KEYS.has(action.cardId)) return false;
 	const exists = buildCards(courseInput(chat, cardSettings(), now)).some((c) => c.id === action.cardId) || ownState(chat.cards, action.cardId) !== undefined;
 	if (!exists) return false;
-	stores.chatStore.updateCards(chat.id, (c) => {
+	updateDeckCards(chat.id, (c) => {
 		const states = (c.states ??= {});
 		const state: CardState = ownState(c, action.cardId) ?? (states[action.cardId] = {});
 		if (action.op === "review") {
 			(state.reviews ??= []).push({ at: new Date(now).toISOString(), rating: action.rating, ...(action.correct !== undefined ? { correct: action.correct } : {}) });
+			return;
+		}
+		if (action.op === "edit") {
+			state.edit = {
+				...state.edit,
+				...(action.question !== undefined ? { question: action.question } : {}),
+				...(action.answer !== undefined ? { answer: action.answer } : {}),
+			};
+			return;
+		}
+		if (action.op === "revert") {
+			delete state.edit;
 			return;
 		}
 		for (const k of ["suspended", "known", "deleted"] as const) {

@@ -53,6 +53,8 @@ export * from "./turn-runs.ts";
 export * from "./dismissal-park.ts";
 export * from "./compaction.ts";
 export * from "./cards.ts";
+export { deckRecord } from "./decks.ts";
+export { listStandaloneDecks } from "../store/decks.ts";
 export { generateCardDrafts, MAX_GENERATE } from "./card-generation.ts";
 export * from "./notes.ts";
 export { wolframAvailable, wolframEqual, wolframUsage } from "./wolfram.ts";

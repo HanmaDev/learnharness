@@ -45,7 +45,7 @@ export function CardsOverviewView() {
 						<p className="mb-6 rounded-md border border-border px-4 py-3 text-sm text-muted-foreground">Kartice su isključene. Uključi ih dole.</p>
 					)}
 					{data && data.decks.length === 0 && (
-						<p className="text-sm text-muted-foreground">Još nema kartica. Nastaju same od pitanja koja ti nastavnik postavi u kursu.</p>
+						<p className="text-sm text-muted-foreground">Još nema kartica. Prave se kad ih zatražiš — reci nastavniku u lekciji ili vežbanju, npr. „napravi kartice za ovo”.</p>
 					)}
 					<div className="flex flex-col gap-4">
 						{data?.decks.map((d) => {
