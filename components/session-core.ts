@@ -43,6 +43,7 @@ import {
 } from "../src/core";
 
 import { copyImmutableData, pendingPluginQuestionOf, pluginQuestionCallsOf } from "../src/core/index.ts";
+import { shareViewMessages } from "../src/core/index.ts";
 import { pluginQuestionOccurrenceKey, samePluginQuestionOccurrence, type PluginQuestionAnswerState, type PluginQuestionSnapshot, type PluginQuestionOccurrence } from "../src/core/index.ts";
 
 import type { PluginProblemSnapshot, PluginProblemSubmissionState } from "../src/core/index.ts";
@@ -333,6 +334,9 @@ export class SessionModel {
 	readyRef = true;
 
 	private history?: { base: LhMessage[]; tail: LhMessage[]; messages: LhMessage[] };
+	/** Fork perf fix (2026-12-02): the last projected view, so unchanged
+	 *  messages keep their object identity across snapshots. */
+	private sharedView: LhViewMessage[] = [];
 
 	constructor(opts: SessionModelOptions) {
 		this.chatId = opts.chatId;
@@ -382,7 +386,7 @@ export class SessionModel {
 				? { message: latest.errorMessage ?? "An error occurred." }
 				: null;
 		return {
-			messages: projectView(messages, live),
+			messages: (this.sharedView = shareViewMessages(this.sharedView, projectView(messages, live))),
 			nativeMessages: messages,
 			canonicalMessages: this.base,
 			hasConfirmedConversation: this.base.some(m => m.role === "user" || m.role === "assistant"),

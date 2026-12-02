@@ -2,7 +2,7 @@
 
 import { PlacementDock, PlacementSummary } from "@/components/placement-dock";
 import { CardsDueChip, NotesChip } from "@/components/cards/due-chip";
-import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ContextType, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
@@ -97,7 +97,7 @@ import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
 import { ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
 import { TopBar } from "@/components/top-bar";
-import { PluginTopBarActions } from "@/components/plugin-chrome";
+import { createViewSignal, LiveTopBarActions } from "@/components/live-top-bar-actions";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
 import { createPluginSessionActionContext, type PluginSessionViewInput } from "@/src/core";
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
@@ -314,8 +314,12 @@ export function Chat({
 	// so `.changed = …` below threw (HTTP 500 on /chat/:id in `next dev`).
 	// A stable plain object behaves the same and stays extensible.
 	const [inputViewReader] = useState(() => ({ current: null }) as SessionInputViewReader);
-	const [, refreshViewContext] = useState(0);
-	const notifyViewChanged = useCallback(() => { if (submissionMounted.current) refreshViewContext(value => value + 1); }, []);
+	// Fork perf fix (2026-12-02): a draft change (every keystroke in an answer
+	// dock) used to bump state HERE, re-rendering the whole transcript just so
+	// the plugin top-bar actions saw the new input. Only they listen now
+	// (components/live-top-bar-actions.tsx).
+	const [viewSignal] = useState(createViewSignal);
+	const notifyViewChanged = useCallback(() => { if (submissionMounted.current) viewSignal.bump(); }, [viewSignal]);
 	inputViewReader.changed = notifyViewChanged;
 	const submissionLive = useRef({ nativeMessages, surfaceTarget, ready: true });
 	submissionLive.current = { nativeMessages, surfaceTarget, ready: true };
@@ -1605,6 +1609,9 @@ export function Chat({
 		};
 	}) : undefined;
 	const renderedActionContext = actionContext();
+	// The latest builder, for the top-bar actions' own re-renders (fork perf fix).
+	const actionContextRef = useRef<typeof actionContext | null>(null);
+	actionContextRef.current = actionContext;
 	const captureActionContext = () => {
 		if (!submissionMounted.current || !surfaceTarget || !findSurfaceBoundary(surfaceTarget)) return;
 		const captured = actionContext();
@@ -1614,22 +1621,48 @@ export function Chat({
 
 	usePluginShortcutPage(`/chat/${encodeURIComponent(chatId)}`, captureActionContext);
 
+	/* Fork perf fix (2026-12-02): a re-render of this component used to
+	 * re-render the whole transcript (≈ 0.25 s in a 2,000-message session).
+	 * Context values stay stable, and each message row is reused as-is
+	 * unless its view object (structurally shared, session-core.ts) or a
+	 * value it reads here changed. The last row and the rare rows that read
+	 * live session state (retry lines, plugin submissions) always render. */
+	const prepareTextRef = useRef(prepareText);
+	prepareTextRef.current = prepareText;
+	const chatActions = useMemo(() => ({
+		chatId,
+		syncFromServer,
+		sendText: (t: string) => { void prepareTextRef.current(t); },
+		openSetup: () => setSetupOpen(true),
+	}), [chatId, syncFromServer]);
+	const overlayActions = useMemo<NonNullable<ContextType<typeof SessionMermaidContext>>>(() => ({
+		openMermaid: setMermaidFocus,
+		openFigure: (svg, inverted) => setFigureFocus({ svg, inverted }),
+		openImage: image => setFigureFocus({ image }),
+	}), []);
+	const rowCache = useRef(new WeakMap<object, { deps: readonly unknown[]; node: ReactNode }>());
+	const cachedRow = (m: (typeof messages)[number], mi: number, render: () => ReactNode): ReactNode => {
+		const live = mi === messages.length - 1
+			|| m.parts.some((p) => p.type === "data-plugin-problem-submission")
+			|| (malformedQuestions.length > 0 && m.parts.some((p) => malformedQuestions.some((call) => call.messageId === p.sourceMessageId && call.contentIndex === p.sourceContentIndex && call.toolCallId === p.toolCallId)));
+		if (live) return render();
+		let anchors = "";
+		for (const part of m.parts) {
+			if (part.type !== "text") continue;
+			const sourceId = textPartMessageId(part.id);
+			anchors += `${sourceId && sourceTextParts.get(sourceId) === part.id ? sourceId : ""}|`;
+		}
+		const deps = [mi, phases[mi], mi > 0 ? phases[mi - 1] : undefined, chatId, anchors];
+		const hit = rowCache.current.get(m);
+		if (hit && hit.deps.length === deps.length && hit.deps.every((d, i) => Object.is(d, deps[i]))) return hit.node;
+		const node = render();
+		rowCache.current.set(m, { deps, node });
+		return node;
+	};
+
 	return (
-		<ChatActionsContext.Provider
-			value={{
-				chatId,
-				syncFromServer,
-				sendText: (t: string) => { void prepareText(t); },
-				openSetup: () => setSetupOpen(true),
-			}}
-		>
-		<SessionMermaidContext.Provider
-			value={{
-				openMermaid: setMermaidFocus,
-				openFigure: (svg, inverted) => setFigureFocus({ svg, inverted }),
-				openImage: image => setFigureFocus({ image }),
-			}}
-		>
+		<ChatActionsContext.Provider value={chatActions}>
+		<SessionMermaidContext.Provider value={overlayActions}>
 		<JobsContext.Provider value={jobs}>
 		<CitationActionsContext.Provider value={citationActions}>
 		{/* The session surface: the transcript column (header + scroller) and
@@ -1765,7 +1798,7 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
-					{renderedActionContext && <PluginTopBarActions context={renderedActionContext} captureContext={captureActionContext} />}
+					{renderedActionContext && <LiveTopBarActions signal={viewSignal} build={actionContextRef} captureContext={captureActionContext} />}
 				</TopBar>
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
@@ -1782,7 +1815,7 @@ export function Chat({
 								/>
 							)}
 
-							{messages.map((m, mi) =>
+							{messages.map((m, mi) => cachedRow(m, mi, () =>
 								m.role === "user" && isSubagentSteer(m) ? (
 									// Sub-agent delivery (wake-pipeline steer): NO message bubble — the
 									// artifact card sits in the transcript column directly, full width
@@ -2012,7 +2045,7 @@ export function Chat({
 									</Message>
 									)}
 								</Fragment>
-							))}
+							)))}
 
 							{/* THE placeholder, ACTION-gated (owner, optimistic round
 							    3, 2026-10-02): spinner + shimmered Thinking… from the

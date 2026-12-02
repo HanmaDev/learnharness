@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext } from "react";
+import { useContext, useEffect, useState } from "react";
 import { CheckIcon, SettingsIcon, XIcon } from "lucide-react";
 import { JobsContext } from "@/components/jobs-context";
 import { ChatActionsContext } from "@/components/chat-actions-context";
@@ -90,6 +90,15 @@ function DispatchActivityCard({ job, label }: { job: JobRecord | null; label: st
 	// so no SSR/hydration mismatch.
 	const elapsed =
 		job && job.createdAt ? Math.max(0, Math.round((Date.now() - Date.parse(job.createdAt)) / 1000)) : null;
+	// Fork perf fix (2026-12-02): transcript rows are reused between session
+	// re-renders now, so the counter keeps its own one-second tick.
+	const [, tick] = useState(0);
+	const counting = elapsed !== null;
+	useEffect(() => {
+		if (!counting) return;
+		const id = setInterval(() => tick((n) => n + 1), 1000);
+		return () => clearInterval(id);
+	}, [counting]);
 	return (
 		<div
 			className="rounded-xl border bg-card p-4 text-card-foreground"
