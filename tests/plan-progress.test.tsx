@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { blockLayout, chartMeasure } from "../components/plan-layout.ts";
 import {
 	computePlanProgress, daysUntil, deriveDoneNodes, formatStudyTime, isPlanDate, localDate,
 	planProgressText, studyTimeMs, STUDY_GAP_MS,
@@ -319,7 +320,7 @@ describe("rendering", () => {
 
 	it("done nodes get the green check on the map", () => {
 		const html = renderToStaticMarkup(
-			<PlanDiagram nodes={tree.nodes} edges={tree.edges} statusOf={() => "visited"} doneOf={(id) => id === "a"} markerId="m" />,
+			<PlanDiagram layout={blockLayout(tree.nodes, tree.edges, chartMeasure)} nodes={tree.nodes} edges={tree.edges} statusOf={() => "visited"} doneOf={(id) => id === "a"} markerId="m" />,
 		);
 		assert.match(html, /data-testid="plan-node-done-a"/);
 		assert.ok(!html.includes("plan-node-done-b"));

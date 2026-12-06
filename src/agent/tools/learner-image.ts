@@ -106,9 +106,14 @@ export async function loadLearnerImage(rawPath: string, signal?: AbortSignal): P
 		}
 		signal?.throwIfAborted();
 	}
-	const mime = detectSupportedImageMimeType(bytes);
-	if (!mime) throw new Error(`Not a supported image: ${absolute}`);
-	return { path: absolute, ...(await normalizeImageBytes(bytes, signal)) };
+	return learnerImageFromBytes(bytes, absolute, signal);
+}
+
+/** Store image bytes from any source (a file, a rendered PDF page) the same
+ *  way; sourcePath is provenance only. */
+export async function learnerImageFromBytes(bytes: Uint8Array, sourcePath: string, signal?: AbortSignal): Promise<LearnerImage> {
+	if (!detectSupportedImageMimeType(bytes)) throw new Error(`Not a supported image: ${sourcePath}`);
+	return { path: sourcePath, ...(await normalizeImageBytes(bytes, signal)) };
 }
 
 /** Fork: normalize UPLOADED bytes (a pasted/dragged/phone photo) through the

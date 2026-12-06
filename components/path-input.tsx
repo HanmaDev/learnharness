@@ -4,10 +4,11 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { FilePathChip } from "./file-path-chip";
 import { CitationChip } from "./citation-chip";
+import { actionForBinding, eventBinding, kbdEventForAction } from "@/src/core";
 import { cn } from "../lib/utils";
 import {
 	adjacentPathRange, atomicPathRange, clampPathSelection, insertCitation, insertFilePaths, locateToken,
-	normalizePathEdit, normalizePathInputValue, pathInputStaticRange, PathInputHistory, readPathInput, readPathSelection, renderPathInput,
+	normalizePathEdit, normalizePathInputValue, pathInputStaticRange, PathInputHistory, readNativePathInputChips, readPathInput, readPathSelection, renderPathInput,
 	replacePathSelection, restorePathSelection,
 	type ChipHost, type PathEditSnapshot, type TextSelection,
 } from "./path-input-dom";
@@ -47,6 +48,12 @@ type Controller = {
  * A controlled plaintext editor. Only the source string is state; chips are atomic
  * views of it. React never reconciles the editable DOM after a native mutation.
  */
+/** The field's own box classes (the question card's layout stand-in
+ *  rebuilds an empty field from them). */
+export function pathInputClassName(singleLine: boolean): string {
+	return cn("block w-full min-w-0 outline-none data-[empty=true]:before:pointer-events-none data-[empty=true]:before:text-muted-foreground data-[empty=true]:before:content-[attr(data-placeholder)]", singleLine ? "whitespace-pre break-normal overflow-x-auto overflow-y-hidden" : "whitespace-pre-wrap break-words overflow-y-auto");
+}
+
 export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(function PathInput({
 	value, onValueChange, placeholder, autoFocus, defaultDropTarget = false, fileInsertion = true, singleLine = false, className, ghostText,
 	onKeyDown, onFocus, onBlur, onInput, onPaste, onCopy, onCut,
@@ -76,6 +83,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 		let pendingPaste: string[] = [];
 		let pendingCitations: InsertCitationDetail[] = [];
 		let mounted = true;
+		let currentChips: ChipHost[] = [];
 		const history = new PathInputHistory();
 
 		function remember() {
@@ -87,17 +95,32 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			return { value: current, selection: { ...saved } };
 		}
 		function paint(selection: TextSelection, restore: boolean) {
-			setChips(renderPathInput(root, current));
+			currentChips = renderPathInput(root, current);
+			setChips(currentChips);
 			saved = clampPathSelection(current, selection);
 			if (restore) restorePathSelection(root, saved);
 		}
-		function change(next: PathEditSnapshot, record = true, before = snapshot(), notify = true) {
+		function change(next: PathEditSnapshot, {
+			record = true, before = snapshot(), notify = true, native = false,
+		}: { record?: boolean; before?: PathEditSnapshot; notify?: boolean; native?: boolean } = {}) {
+			const rawValue = next.value;
 			next = normalizePathEdit(next, callbacks.current.singleLine);
-			if (next.value === current) { paint(next.selection, document.activeElement === root); return; }
-			if (record) history.push(before);
+			const changed = next.value !== current;
+			if (changed && record) history.push(before);
 			current = next.value;
-			paint(next.selection, document.activeElement === root);
-			if (notify) callbacks.current.onValueChange(current);
+			const nativeChips = native && current === rawValue ? readNativePathInputChips(root, current, currentChips) : null;
+			if (nativeChips) {
+				if (nativeChips !== currentChips) {
+					currentChips = nativeChips;
+					setChips(currentChips);
+				}
+				saved = next.selection;
+				const empty = current.length === 0 ? "true" : "false";
+				if (root.dataset.empty !== empty) root.dataset.empty = empty;
+			} else {
+				paint(next.selection, document.activeElement === root);
+			}
+			if (changed && notify) callbacks.current.onValueChange(current);
 		}
 		function replace(text: string) {
 			remember();
@@ -106,7 +129,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 		function travel(direction: "undo" | "redo") {
 			remember();
 			const next = history[direction](snapshot());
-			if (next) change(next, false);
+			if (next) change(next, { record: false });
 		}
 		function stage(paths: string[]) {
 			if (composing.current) { pendingPaths.push(...paths); return; }
@@ -195,10 +218,10 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 				return;
 			}
 			const nextValue = readPathInput(root);
-			const selection = readPathSelection(root) ?? saved;
+			const selection = readPathSelection(root);
 			const previous = beforeEdit ?? snapshot();
 			beforeEdit = null;
-			change({ value: nextValue, selection }, true, previous);
+			change({ value: nextValue, selection: selection ?? saved }, { before: previous, native: selection !== null });
 		}
 		function keyDown(event: KeyboardEvent) {
 			if (composing.current || event.isComposing || event.keyCode === 229) return;
@@ -207,6 +230,15 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			if (event.key === "Delete" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) return;
 			remember();
 			if ((event.metaKey || event.ctrlKey) && !event.altKey && (event.key.toLowerCase() === "z" || event.key.toLowerCase() === "y")) {
+				// Give the active chat first claim on its configured Why shortcut.
+				// Outside chat the editor keeps its own undo/redo history.
+				if (!event.defaultPrevented && actionForBinding(eventBinding(event)) === "toggle-why") {
+					const why = new window.CustomEvent(kbdEventForAction("toggle-why"), { cancelable: true });
+					if (!window.dispatchEvent(why)) {
+						event.preventDefault();
+						return;
+					}
+				}
 				event.preventDefault();
 				travel(event.key.toLowerCase() === "y" || event.shiftKey ? "redo" : "undo");
 			} else if ((event.key === "Backspace" || event.key === "Delete") && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -263,7 +295,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 				beforeEdit = null;
 				composing.current = false;
 				if (reset) history.reset();
-				change({ value: nextValue, selection }, !reset, previous, notify);
+				change({ value: nextValue, selection }, { record: !reset, before: previous, notify });
 				if (pendingPaste.length) { const text = pendingPaste.join(""); pendingPaste = []; replace(text); }
 				if (pendingPaths.length) { const paths = pendingPaths; pendingPaths = []; stage(paths); }
 				if (pendingCitations.length) { const citations = pendingCitations; pendingCitations = []; citations.forEach(cite); }
@@ -337,7 +369,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			data-file-path-default={fileInsertion && defaultDropTarget ? "" : undefined}
 			data-placeholder={placeholder}
 			data-ghost={ghost}
-			className={cn("block w-full min-w-0 outline-none data-[ghost]:before:content-none data-[ghost]:after:pointer-events-none data-[ghost]:after:text-muted-foreground/70 data-[ghost]:after:content-[attr(data-ghost)] data-[empty=true]:before:pointer-events-none data-[empty=true]:before:text-muted-foreground data-[empty=true]:before:content-[attr(data-placeholder)]", singleLine ? "whitespace-pre break-normal overflow-x-auto overflow-y-hidden" : "whitespace-pre-wrap break-words overflow-y-auto", className)}
+			className={cn(pathInputClassName(singleLine), "data-[ghost]:before:content-none data-[ghost]:after:pointer-events-none data-[ghost]:after:text-muted-foreground/70 data-[ghost]:after:content-[attr(data-ghost)]", className)}
 			onKeyDown={(event) => {
 				if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }
 				onKeyDown?.(event);

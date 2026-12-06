@@ -31,6 +31,7 @@ const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt
 const { createSubscriptions, loadSubscriptionSDK } = require("./subscriptions.cjs");
 const { attachSubscriptionChild, subscriptionControl } = require("./subscription-ipc.cjs");
 const { desktopAPIHeaders } = require("./desktop-api.cjs");
+const { repointDesktopEntries } = require("./desktop-entry.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
 const { backupNow, restoreIfEmpty } = require("./data-backup.cjs");
 const deviceSync = require("./device-sync.cjs");
@@ -59,7 +60,10 @@ const AUTH_FILE = () => path.join(app.getPath("userData"), "auth.json");
 const DATA_DIR = () => deviceSync.resolveDataDir(app.getPath("userData"));
 /** Automatic snapshots live OUTSIDE userData (fork, 2026-11-07). */
 const BACKUP_DIR = () => process.env.LH_BACKUP_DIR || path.join(app.getPath("documents"), "LearnHarness-rezervne-kopije");
-const BACKUP_EVERY_MS = 10 * 60_000;
+// Hourly (learner, 2026-11-27; was the lh-popravke plugin's patch): a
+// snapshot hashes and copies the whole data folder synchronously, so every
+// 10 minutes briefly froze the window. Start and quit snapshots are unchanged.
+const BACKUP_EVERY_MS = 60 * 60_000;
 function safeBackup(reason) {
 	try {
 		const dir = backupNow({ dataDir: DATA_DIR(), authFile: AUTH_FILE(), root: BACKUP_DIR() });
@@ -348,7 +352,7 @@ function openExternalLink(target) {
  *  - will-navigate pinned to the app origin; window.open always denied —
  *    external links go to the real browser via shell.openExternal, for
  *    http, https and mailto only (openExternalLink). */
-function createWindow(url) {
+function createWindow(url, beforeLoad) {
 	const win = new BrowserWindow({
 		width: 1440,
 		height: 900,
@@ -434,6 +438,7 @@ function createWindow(url) {
 		return { action: "deny" };
 	});
 
+	beforeLoad?.(win);
 	void win.loadURL(url);
 	// Zoom truth reaches the renderer for EVERY load (reload, nav): the
 	// renderer's --lh-zoom must never go stale. The fallback catcher below
@@ -605,6 +610,22 @@ function setupAutoUpdater() {
 		log(`updater error: ${err?.message ?? err}`);
 		reportUpdateStatus("error");
 	});
+	// The old AppImage process receives the destination after installation,
+	// before relaunch. No migration or repair is attempted during startup.
+	if (process.platform === "linux") {
+		autoUpdater.on("appimage-filename-updated", (newPath) => {
+			try {
+				const xdgDataHome = process.env.XDG_DATA_HOME;
+				const dataHome = xdgDataHome && path.isAbsolute(xdgDataHome) ? xdgDataHome : path.join(app.getPath("home"), ".local", "share");
+				const dir = path.join(dataHome, "applications");
+				const { rewritten, failed } = repointDesktopEntries({ dir, oldPath: process.env.APPIMAGE, newPath });
+				log(`auto-update: AppImage renamed to ${newPath}; menu entries repointed: ${rewritten.join(", ") || "none"}`);
+				if (failed.length) log(`auto-update: menu entries skipped: ${failed.join(", ")}`);
+			} catch (err) {
+				log(`auto-update: menu entry repoint failed (${err?.message ?? err})`);
+			}
+		});
+	}
 }
 
 /** One result surface for manual checks. Preload buffers the navigation
@@ -852,10 +873,11 @@ async function main() {
 
 	// Read the same record/custom theme the server uses before constructing
 	// any native window, including the external development shell.
-	appearance = readAppearance(serverDataDir({
+	const dataDir = serverDataDir({
 		devUrl: process.env.LH_DEV_URL, env: process.env,
 		packagedDataDir: DATA_DIR(), repoRoot: path.join(__dirname, ".."),
-	}));
+	});
+	appearance = readAppearance(dataDir);
 	nativeTheme.themeSource = themeSourceFor(appearance.mode);
 
 	// Dev mode: point at a running `next dev` server (LH_DEV_URL) — no
@@ -875,7 +897,7 @@ async function main() {
 			openExternal: (target) => shell.openExternal(target),
 			onChange: (value) => {
 				chatgptChild?.send(value);
-				for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:chatgpt:changed");
+				for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:chatgpt:changed", value.notifyCatalogReaders);
 			},
 		});
 		subscriptions = createSubscriptions({
@@ -956,6 +978,14 @@ async function main() {
 		BrowserWindow, dialog, trustedAppWindows, origin: new URL(url).origin,
 	}));
 
+	// Only the trusted app window can open this fixed directory. The
+	// renderer supplies no path (and this channel cannot open a file).
+	ipcMain.handle("lh:plugins:open-folder", async (event) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		const folder = path.join(dataDir, "plugins");
+		if (!(await fs.promises.lstat(folder)).isDirectory() || await shell.openPath(folder)) throw new Error("Could not open the plugins folder.");
+	});
+
 	installMenu();
 
 	// Auto-update (Wave C): wire the updater before the window so the
@@ -963,7 +993,15 @@ async function main() {
 	// interval fire after it below. setupAutoUpdater's contract: failures
 	// are log lines — this can never block boot.
 	setupAutoUpdater();
-	ipcMain.on("lh:update-install", () => installUpdateNow());
+	// Same sender rule as lh:update:get/check. ipcMain.on has no reply channel,
+	// so an untrusted request is dropped and logged.
+	ipcMain.on("lh:update-install", (event) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) {
+			log("auto-update: ignored install request from an untrusted sender");
+			return;
+		}
+		installUpdateNow();
+	});
 	ipcMain.handle("lh:update:get", (event) => {
 		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
 		return updateState;
@@ -1002,7 +1040,17 @@ async function main() {
 	});
 	// Closed the starting window while waiting: the app is quitting — stop here.
 	if (quitting) return;
-	const win = createWindow(url);
+	const win = createWindow(url, firstWindow => {
+		const fromFirstWindow = event => !firstWindow.isDestroyed() && event.sender === firstWindow.webContents &&
+			trustedSender(event, new URL(url).origin, BrowserWindow);
+		let messages;
+		if (app.isPackaged && !devUrl) {
+			const { dismissalStore, startMessages } = require("./startup-messages.cjs");
+			messages = startMessages(firstWindow, dismissalStore(app.getPath("userData")));
+		}
+		ipcMain.handle("lh:startup-message:take", event => messages && fromFirstWindow(event) ? messages.take() : null);
+		ipcMain.handle("lh:startup-message:dismiss", (event, id) => !!messages && fromFirstWindow(event) && messages.dismiss(id));
+	});
 	// The starting window goes once the real one is on screen (shown first,
 	// so the window count never drops to zero in between).
 	win.once("ready-to-show", () => {

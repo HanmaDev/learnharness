@@ -341,7 +341,7 @@ export function ThinkingCard({ data }: { data: PracticeThinkingData }) {
 	// The unified row (owner rounds, 2026-10-05): one style, one label —
 	// 50%-italic quote block on expand. Legacy records' commit flag is
 	// deliberately unread (one lane now). A TRANSCRIPT row (owner round,
-	// 2026-10-07): full-width band + rail, arriving expanded.
+	// 2026-10-07): full-width band + rail (opening state: upstream's Start-expanded setting).
 	// Fork: photos of handwritten work ride the submission as snapshot ids;
 	// upstream's thinking images are inline image content. Show either.
 	const raw = (data as { images?: unknown }).images;
@@ -350,7 +350,7 @@ export function ThinkingCard({ data }: { data: PracticeThinkingData }) {
 		: [];
 	return (
 		<>
-			<ThinkingBlock testId="thinking-card" label="YOUR THINKING" text={data.text} images={ids.length ? undefined : data.images} defaultOpen />
+			<ThinkingBlock testId="thinking-card" label="YOUR THINKING" text={data.text} images={ids.length ? undefined : data.images} />
 			<PhotoStrip ids={ids} />
 		</>
 	);

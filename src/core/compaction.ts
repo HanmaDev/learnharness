@@ -324,34 +324,31 @@ export function keptIndexFor(messages: readonly LhMessage[], marker: LhMarkerMes
 
 // ─── the summarizer input (pi's mirror: labeled text, truncated results) ─────
 
+function userContentToSummaryText(content: unknown): string {
+	if (typeof content === "string") return citationsToReadableText(content);
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content as Array<string | { type?: string; text?: string }>) {
+		if (typeof block === "string") {
+			if (block) parts.push(citationsToReadableText(block));
+		} else if (block?.type === "text" && typeof block.text === "string" && block.text) {
+			parts.push(citationsToReadableText(block.text));
+		} else if (block?.type === "image") {
+			parts.push("[image]");
+		}
+	}
+	return parts.join("\n");
+}
+
 /** Serialize a message span as labeled text for the summarizer. Tool
  * results truncate at ~2k chars (the kept tail carries them verbatim for
  * the model; the SUMMARY only needs their gist). */
-/** A learner message's text for the summary. Plain text, or — when the
- *  learner attached pictures (fork: pasted photos) — a block list: its text
- *  blocks plus a note of the pictures. A block list used to crash the
- *  summary (matchAll on an array), failing every send once a chat with
- *  pictures needed compacting. */
-function learnerSummaryText(content: unknown): string {
-	if (typeof content === "string") return citationsToReadableText(content);
-	if (!Array.isArray(content)) return "";
-	const texts: string[] = [];
-	let pictures = 0;
-	for (const block of content as Array<{ type?: unknown; text?: unknown }>) {
-		if (!block || typeof block !== "object") continue;
-		if (block.type === "text" && typeof block.text === "string") texts.push(citationsToReadableText(block.text));
-		else if (block.type === "image") pictures++;
-	}
-	if (pictures) texts.push(`[${pictures} picture${pictures === 1 ? "" : "s"} attached]`);
-	return texts.join("\n");
-}
-
 export function serializeForSummary(messages: readonly LhMessage[]): string {
 	const lines: string[] = [];
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
 		if (role === "user") {
-			lines.push(`[LEARNER] ${learnerSummaryText((m as { content: unknown }).content)}`);
+			lines.push(`[LEARNER] ${userContentToSummaryText((m as { content?: unknown }).content)}`);
 		} else if (role === "assistant") {
 			const assistant = m as AssistantMessage;
 			const blocks: string[] = [];

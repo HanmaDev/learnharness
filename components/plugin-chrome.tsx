@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Children, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { EllipsisIcon, PuzzleIcon } from "lucide-react";
 import type { PluginAction, PluginActionContext } from "@/src/core";
 import type { FrontendPlugin } from "@/components/plugin-manager";
@@ -83,15 +83,18 @@ export function PluginSidebarActions({ children }: { children: ReactNode }) {
 	</div>;
 }
 
-export function PluginGraphActions() {
+export function PluginGraphActions({ folderFilterVisible = false }: { folderFilterVisible?: boolean }) {
 	const { snapshot } = usePlugins();
 	const { open } = useSidebar();
 	const actions = placedPluginActions(snapshot.plugins, GRAPH_CONTEXT);
 	if (!actions.length) return null;
 	// Only buttons intercept canvas input. Wheel events over a button still
 	// bubble to this scroll container; transparent gaps target the canvas.
+	// Reserve the header's h-9 control + top-2 inset when the filter is
+	// mounted. With the sidebar closed, reserve the toggle/native lights
+	// instead and keep the rail on the far left, independent of the filter.
 	return <div data-testid="plugin-graph-actions" aria-label="Plugin graph actions"
-		className={`lh-plugin-scroll lh-no-drag pointer-events-none absolute bottom-0 left-0 z-10 flex w-[3.25rem] flex-col gap-2 overflow-y-auto p-2 ${open ? "top-0" : "lh-plugin-graph-closed top-11"}`}>
+		className={`lh-plugin-scroll lh-no-drag pointer-events-none absolute bottom-0 left-0 z-10 flex w-[3.25rem] flex-col gap-2 overflow-y-auto p-2 ${open ? (folderFilterVisible ? "top-11" : "top-0") : "lh-plugin-graph-closed top-11"}`}>
 		{actions.map(item => <ActionButton key={item.key} item={item} context={GRAPH_CONTEXT} iconOnly
 			className="pointer-events-auto flex size-9 shrink-0 items-center justify-center rounded-xl border bg-card/85 text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent hover:text-foreground" />)}
 	</div>;
@@ -107,6 +110,23 @@ export function fitPluginTopBarActions(widths: readonly number[], available: num
 		used += gap + width; count++;
 	}
 	return count;
+}
+
+/** Draft notifications refresh action predicates, not the owning session transcript. */
+export function PluginSessionTopBarActions({ readContext, captureContext, refreshRef }: {
+	readContext: () => Extract<PluginActionContext, { placement: "top-bar"; surface: "session" }> | undefined;
+	captureContext: () => PluginActionContext | undefined;
+	refreshRef: RefObject<(() => void) | null>;
+}) {
+	const [, refresh] = useState(0);
+	useLayoutEffect(() => {
+		const notify = () => refresh(value => value + 1);
+		refreshRef.current = notify;
+		return () => { if (refreshRef.current === notify) refreshRef.current = null; };
+	}, [refreshRef]);
+	// Each render needs a new context: its lazy view getter caches a snapshot.
+	const context = readContext();
+	return context ? <PluginTopBarActions context={context} captureContext={captureContext} /> : null;
 }
 
 export function PluginTopBarActions({ context, captureContext }: { context: Extract<PluginActionContext, { placement: "top-bar" }>; captureContext?: () => PluginActionContext | undefined }) {

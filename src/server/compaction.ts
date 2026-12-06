@@ -80,7 +80,6 @@ async function subagentSummarizer(prompt: string, engine: PiEngine): Promise<{ s
 		prompt,
 		engine,
 		systemPrompt: SUMMARIZER_SYSTEM_PROMPT,
-		maxTurns: 1,
 		// Operational work for the foreground conversation, not a worker task.
 		bypassWorkerRequestAdmission: true,
 		onUsage: (u) => {
@@ -181,8 +180,8 @@ export function projectedContextTokens(messages: readonly LhMessage[], systemPro
 
 /** Run one compaction for the chat (the registry mutex is HELD by the
  *  caller — ensureCompacted). Reads the record fresh, cuts, summarizes,
- *  appends the marker, records usage, notifies. Never throws upward
- *  past the registry cleanup. */
+ *  inserts the marker after the summarized messages, records usage,
+ *  notifies. Never throws upward past the registry cleanup. */
 async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	// The actual start seam, shared by preflight, background, and manual
 	// callers. An earlier request check is insufficient: a competing answer
@@ -231,14 +230,20 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	const summaryMessages = priorSummary
 		? span.filter((m) => m.role !== "custom" || m.customType !== "compaction")
 		: span;
-	const spanText = serializeForSummary(summaryMessages);
-	const fullSpan = priorSummary ? `[SYSTEM NOTE — prior compaction summary, still authoritative where not superseded]\n${priorSummary}\n\n${spanText}` : spanText;
+	let prompt: string;
+	try {
+		const spanText = serializeForSummary(summaryMessages);
+		const fullSpan = priorSummary ? `[SYSTEM NOTE — prior compaction summary, still authoritative where not superseded]\n${priorSummary}\n\n${spanText}` : spanText;
 
-	const prompt = buildCompactionPrompt({
-		spanText: fullSpan,
-		planTreeText: planTreeToText(record.tree, messages),
-		kind: deps.kind,
-	});
+		prompt = buildCompactionPrompt({
+			spanText: fullSpan,
+			planTreeText: planTreeToText(record.tree, messages),
+			kind: deps.kind,
+		});
+	} catch (err) {
+		console.error(`[chat ${chatId}] compaction failed:`, err);
+		return;
+	}
 
 	emit("compaction-changed", { chatId, running: true });
 	try {
@@ -255,7 +260,13 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 			at: new Date().toISOString(),
 		};
 		const marker = newCompactionMarker(trimmed, details);
-		deps.chatStore.saveMessages(chatId, [...messages, marker]);
+		// Re-read: the learner may skip or toggle while the summary runs.
+		// The marker goes where the summarized chat ended, so the result
+		// matches compacting first and acting after (#518).
+		const current = deps.chatStore.getChat(chatId);
+		if (!current) throw new Error(`Chat not found: ${chatId}`);
+		const end = messages.length;
+		deps.chatStore.saveMessages(chatId, [...current.messages.slice(0, end), marker, ...current.messages.slice(end)]);
 		// The money channel: the summary is a real model call on the
 		// session's own engine — its usage keys to the marker (provenance:
 		// the transcript shows the compaction divider at the marker).

@@ -75,6 +75,7 @@ import { TopBar } from "@/components/top-bar";
 import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers";
 import { DeleteSourceDialog } from "@/components/delete-source-dialog";
 import { LatexGlyph } from "@/components/latex-glyph";
+import { ToolContentResponse } from "@/components/ai-elements/message";
 import { TreeCell, TreeCheckbox, TreeDisclosure, TreeGuide, TreeHeader, TreeSelectionSpacer, TreeSeparator, treeBranchLayout, treeColumnLayout, treeRowLayout } from "./tree-presentation";
 
 /** The sortable columns (owner ruling: all three — consistency). */
@@ -150,7 +151,8 @@ export function ChainTableBody({
 	selection: ReadonlySet<string>;
 	expandedClusters: ReadonlySet<string>;
 	expandedChains: ReadonlySet<string>;
-	onToggleCluster: (key: string) => void;
+	/** Omit `open` to toggle; pass true to reveal a folder idempotently. */
+	onToggleCluster: (key: string, open?: boolean) => void;
 	onToggleChain: (id: string) => void;
 	/** Selection is ALWAYS a flat node-id set — cluster, chain, and single
 	 *  proposition checks all reduce to this. */
@@ -399,6 +401,13 @@ export function ChainTableBody({
 				)}
 
 				<SourceFolderTree groups={groups} directory={directory} query={query} sort={sort} onAction={onOrganizationChange}
+					onFolderCreated={(id, parentId) => {
+						onQuery("");
+						for (let parent: string | null = parentId; parent !== null; parent = directory?.organization.folders.find(folder => folder.id === parent)?.parentId ?? null) {
+							onToggleCluster(parent, true);
+						}
+						if (id) navigation.focusRow(["folder", id]);
+					}}
 					sourceSelection={selectMode ? undefined : { sources: selectedSources, folders: selectedFolders }}
 					expanded={expandedClusters} collapsedForSearch={foldedClusters} onToggleExpanded={toggleCluster} selection={selection} selectedFolders={selectedFolders}
 					onToggleNodes={onToggleNodes} onToggleFolder={onToggleFolder} allowEmptySelection={!selectMode} allSourceNodes={allSourceNodes}
@@ -544,6 +553,7 @@ export function ChainTableBody({
 															key={id}
 															{...chainRow(["prop", group.key, chain.id, id], depth + 2)}
 															data-testid={`prop-row-${id}`}
+															data-chain-statement
 															{...treeRowLayout({ depth: 2, variant: "detail" })}
 														>
 															{selectMode ? <RowCheckbox
@@ -552,9 +562,12 @@ export function ChainTableBody({
 																testid={`prop-checkbox-${id}`}
 																label={`Select node ${node.name}`}
 															/> : <TreeSelectionSpacer />}
-															<span className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
+															<ToolContentResponse
+																mode="static"
+																className="min-w-0 flex-1 text-muted-foreground [--font-prose:var(--font-ui)] [--lh-prose-size:var(--text-xs)] [--lh-prose-leading:1.625] [&_[data-streamdown=inline-code]]:[font-size:inherit] [&_[data-streamdown=inline-code]]:[color:inherit]"
+															>
 																{node.statement}
-															</span>
+															</ToolContentResponse>
 															<TreeCell widthClassName="w-14" />
 															<TreeCell widthClassName="w-20" />
 														</div>
@@ -843,7 +856,8 @@ export function ChainTableOverlay({
 					selection={selection}
 					expandedClusters={expandedClusters}
 					expandedChains={expandedChains}
-					onToggleCluster={(key) => setExpandedClusters((prev) => toggleIn(prev, key))}
+					onToggleCluster={(key, open) => setExpandedClusters((prev) =>
+						open !== undefined && prev.has(key) === open ? prev : toggleIn(prev, key))}
 					onToggleChain={(id) => setExpandedChains((prev) => toggleIn(prev, id))}
 					onToggleNodes={toggleNodes}
 					onClear={() => { if (selectMode) applySelection(new Set()); else setEntrySelection({ sources: new Set(), folders: new Set() }); }}
