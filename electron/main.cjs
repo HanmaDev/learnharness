@@ -806,6 +806,14 @@ function deviceStartup() {
 	try { deviceSync.writeLock(dataDir); } catch (err) { log(`sync: lock write FAILED: ${err && err.message}`); }
 	setInterval(() => { try { deviceSync.writeLock(dataDir); } catch { /* next beat */ } }, deviceSync.LOCK_HEARTBEAT_MS).unref();
 	app.on("before-quit", () => deviceSync.releaseLock(dataDir));
+	// Fork (2026-12-06): graph-layout conflict copies merge silently.
+	try {
+		for (const m of deviceSync.mergeLayoutConflicts(dataDir, path.join(BACKUP_DIR(), "sukobljene-kopije"))) {
+			log(`sync: merged layout conflict copy ${m.copy} (${m.filled} positions filled), moved to ${m.movedTo}`);
+		}
+	} catch (err) {
+		log(`sync: layout conflict merge FAILED: ${err && err.message}`);
+	}
 	const copies = deviceSync.conflictCopies(dataDir);
 	if (copies.length) {
 		log(`sync: OneDrive conflict copies: ${copies.join(", ")}`);

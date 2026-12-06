@@ -177,8 +177,59 @@ function conflictCopies(dataDir) {
 	return found;
 }
 
+/** Fork (2026-12-06): the knowledge-graph layout (graph/positions.json —
+ *  where nodes sit on screen) is written by both computers (drags, and the
+ *  settle after background extraction adds nodes), so OneDrive sometimes
+ *  keeps a second version and every start stopped on the conflict warning.
+ *  Such copies are merged silently: the current file wins, the copy only
+ *  fills positions of graph nodes the current file lacks; the copy is then
+ *  moved (never deleted) into `setAsideDir`. Returns what happened. */
+function mergeLayoutConflicts(dataDir, setAsideDir, now = new Date()) {
+	const graphDir = path.join(dataDir, "graph");
+	const main = path.join(graphDir, "positions.json");
+	let entries;
+	try { entries = fs.readdirSync(graphDir); } catch { return []; }
+	if (!entries.includes("positions.json")) return [];
+	const copies = entries.filter((n) => /^positions-[A-Za-z0-9][A-Za-z0-9-]{0,40}\.json$/.test(n));
+	if (!copies.length) return [];
+	const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+	let current;
+	try { current = readJson(main); } catch { return []; } // unreadable: leave it to the warning
+	if (!current || typeof current !== "object" || !current.positions || typeof current.positions !== "object") return [];
+	const nodeIds = new Set();
+	try {
+		for (const line of fs.readFileSync(path.join(graphDir, "nodes.jsonl"), "utf8").split("\n")) {
+			if (!line.trim()) continue;
+			try { const n = JSON.parse(line); if (n && typeof n.id === "string") nodeIds.add(n.id); } catch { /* skip a bad line */ }
+		}
+	} catch { /* no nodes file: fill nothing */ }
+	const done = [];
+	const stamp = now.toISOString().replace(/[:.]/g, "-");
+	for (const name of copies) {
+		const file = path.join(graphDir, name);
+		let copy;
+		try { copy = readJson(file); } catch { continue; } // unreadable: leave it to the warning
+		const filled = [];
+		if (copy && copy.positions && typeof copy.positions === "object") {
+			for (const [id, pos] of Object.entries(copy.positions)) {
+				if (nodeIds.has(id) && !Object.prototype.hasOwnProperty.call(current.positions, id) && pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+					current.positions[id] = { x: pos.x, y: pos.y };
+					filled.push(id);
+				}
+			}
+		}
+		if (filled.length) fs.writeFileSync(main, JSON.stringify(current), "utf8");
+		fs.mkdirSync(setAsideDir, { recursive: true });
+		const target = path.join(setAsideDir, `graph-${name.replace(/\.json$/, "")}_${stamp}.json`);
+		fs.copyFileSync(file, target);
+		fs.rmSync(file, { force: true });
+		done.push({ copy: path.join("graph", name), filled: filled.length, movedTo: target });
+	}
+	return done;
+}
+
 module.exports = {
 	CONFIG_FILE, LOCK_FILE, LOCK_HEARTBEAT_MS, LOCK_STALE_MS,
 	readDeviceConfig, writeDeviceConfig, resolveDataDir, isSynced, syncedFolderMissing, lockPath, validAliases, oneDriveRoot, syncRoot,
-	aliasesFromManifest, syncOffer, trackerDirFor, readLock, otherHolder, writeLock, releaseLock, ago, conflictCopies,
+	aliasesFromManifest, syncOffer, trackerDirFor, readLock, otherHolder, writeLock, releaseLock, ago, conflictCopies, mergeLayoutConflicts,
 };

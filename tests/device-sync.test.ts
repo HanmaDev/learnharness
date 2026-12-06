@@ -27,6 +27,7 @@ const sync = createRequire(import.meta.url)("../electron/device-sync.cjs") as {
 	writeLock(dataDir: string, host?: string, pid?: number, now?: Date): void;
 	releaseLock(dataDir: string, host?: string, pid?: number): void;
 	conflictCopies(dataDir: string): string[];
+	mergeLayoutConflicts(dataDir: string, setAsideDir: string, now?: Date): Array<{ copy: string; filled: number; movedTo: string }>;
 };
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lh-device-sync-"));
@@ -100,6 +101,28 @@ describe("open-elsewhere lock", () => {
 		fs.mkdirSync(path.join(dataDir, "chats"));
 		for (const f of ["settings.json", "settings-LAPTOP.json", "study-time.json", "chats/chat_ab_12.json", "chats/chat_ab_12-DESKTOP-K3L-2.json", "chats/chat_cd_34.json"]) fs.writeFileSync(path.join(dataDir, f), "{}");
 		assert.deepEqual(sync.conflictCopies(dataDir).map((f) => f.replace(/\\/g, "/")).sort(), ["chats/chat_ab_12-DESKTOP-K3L-2.json", "settings-LAPTOP.json"]);
+	});
+
+	it("merges graph-layout conflict copies silently: current wins, the copy fills missing graph nodes, then it is moved aside", () => {
+		const dataDir = dir("layout", "data");
+		const graph = path.join(dataDir, "graph");
+		fs.mkdirSync(graph, { recursive: true });
+		fs.writeFileSync(path.join(graph, "nodes.jsonl"), ['{"id":"n_a"}', '{"id":"n_b"}', '{"id":"n_c"}'].join("\n"));
+		fs.writeFileSync(path.join(graph, "positions.json"), JSON.stringify({ positions: { n_a: { x: 1, y: 1 }, arg_x: { x: 5, y: 5 } }, updatedAt: "2026-12-05T12:00:00Z" }));
+		// The laptop's stale copy: an older n_a, a node the current file lacks (n_b), a node long gone (n_old).
+		fs.writeFileSync(path.join(graph, "positions-DESKTOP-64JHUH7.json"), JSON.stringify({ positions: { n_a: { x: 9, y: 9 }, n_b: { x: 2, y: 3 }, n_old: { x: 7, y: 7 } }, updatedAt: "2026-11-30T21:20:43Z" }));
+		fs.writeFileSync(path.join(graph, "chains-LAPTOP.jsonl"), "");
+		fs.writeFileSync(path.join(graph, "chains.jsonl"), "");
+		const aside = dir("layout", "sukobljene-kopije");
+		const done = sync.mergeLayoutConflicts(dataDir, aside, new Date("2026-12-06T10:00:00Z"));
+		assert.equal(done.length, 1);
+		assert.equal(done[0]!.filled, 1);
+		const merged = JSON.parse(fs.readFileSync(path.join(graph, "positions.json"), "utf8")).positions;
+		assert.deepEqual(merged, { n_a: { x: 1, y: 1 }, arg_x: { x: 5, y: 5 }, n_b: { x: 2, y: 3 } }, "current wins; only a missing graph node is filled");
+		assert.equal(fs.existsSync(path.join(graph, "positions-DESKTOP-64JHUH7.json")), false, "the copy left the synced folder");
+		assert.ok(fs.existsSync(done[0]!.movedTo) && done[0]!.movedTo.startsWith(aside), "moved, never deleted");
+		assert.deepEqual(sync.conflictCopies(dataDir).map((f) => f.replace(/\\/g, "/")), ["graph/chains-LAPTOP.jsonl"], "other conflict copies still warn");
+		assert.deepEqual(sync.mergeLayoutConflicts(dataDir, aside), [], "nothing left to merge");
 	});
 });
 
