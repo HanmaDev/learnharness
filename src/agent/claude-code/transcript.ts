@@ -10,7 +10,8 @@ const BRIDGE_TOOL_PREFIX = `mcp__${BRIDGE_SERVER_NAME}__`;
 const bridgeToolName = (name: string) => (name.startsWith("mcp__") ? name : `${BRIDGE_TOOL_PREFIX}${name}`);
 export const TOOL_NAME_NOTE = "## Tool names\n\nYour LearnHarness tools are connected on every turn. Call each one by its exact name from your tool list "
 	+ `(they start with ${BRIDGE_TOOL_PREFIX}). If a call fails with "No such tool available", call it again right away with that exact name; `
-	+ "never tell the learner your tools are unavailable.";
+	+ "never tell the learner your tools are unavailable. If earlier messages in this conversation said the tools were unavailable or broken, "
+	+ "that was this naming mistake: the tools work, so use them now, including to record what those messages said could not be recorded.";
 
 export type ClaudeContentBlock =
 	| { type: "text"; text: string }

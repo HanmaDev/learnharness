@@ -47,7 +47,7 @@ const { transcriptView } = await import("../src/agent/subagents/extraction.ts");
 const { runSubagent } = await import("../src/agent/subagents/pi-run.ts");
 const { persistTurn } = await import("../src/server/turn-service.ts");
 const { runPiTurn } = await import("../src/server/pi/ui-stream.ts");
-const { SessionModel } = await import("../components/session-core.ts");
+const { SessionModel, activeMarkdownPartId } = await import("../components/session-core.ts");
 const { chatStore } = await import("../src/store/chats.ts");
 const { jobStore } = await import("../src/store/jobs.ts");
 
@@ -567,6 +567,18 @@ describe("send_to_user: the teacher's end-of-turn recap folds (fork, 2026-11-11)
 		]);
 		assert.deepEqual(prose(view), ["Tačno. Gde smo stali …"]);
 		assert.deepEqual(parts(view), ["text:Tačno. Gde smo stali …", "reasoning:Tačno je, i ovim zadatkom smo završili za danas …"]);
+	});
+
+	it("a recap that is still streaming is the live row (its spinner), not the delivered prose", () => {
+		for (const sameMessage of [false, true]) {
+			const recap = assistant(sameMessage ? [outputCall("Lekcija."), fauxText("Rezime …")] : [fauxText("Rezime …")], "a2");
+			const history = sameMessage ? [user("u1", "ajde"), recap] : [user("u1", "ajde"), assistant([outputCall("Lekcija.")], "a1"), ack(), recap];
+			const view = projectView(history, { executions: new Map(), inFlight: true, streamingIds: new Set([recap.id!]) });
+			const id = activeMarkdownPartId(recap, view);
+			assert.ok(id, "some row is live");
+			const live = view.flatMap((m) => m.parts).find((p) => p.id === id);
+			assert.deepEqual(live && [live.type, live.text], ["reasoning", "Rezime …"], sameMessage ? "same message" : "next message");
+		}
 	});
 
 	it("the learner's next message, or an answer to a question, makes plain text visible again", () => {

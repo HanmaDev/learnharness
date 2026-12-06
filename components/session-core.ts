@@ -225,7 +225,9 @@ function sameDetails(a: unknown, b: unknown): boolean {
 // The last native block is the best available indication of which Markdown
 // can still grow. Use its projected step, not the last displayed part:
 // projectView moves reasoning above prose and groups several native messages.
-function activeMarkdownPartId(message: LhMessage | undefined, view: readonly LhViewMessage[]): string | undefined {
+// Fork: once send_to_user delivered prose, later plain text projects as a collapsed
+// reasoning row (view.ts deliveredSinceInput); a growing text block may be either.
+export function activeMarkdownPartId(message: LhMessage | undefined, view: readonly LhViewMessage[]): string | undefined {
 	if (message?.role !== "assistant") return undefined;
 	const block = message.content.at(-1);
 	const kind = !block || block.type === "thinking" ? "reasoning"
@@ -239,7 +241,7 @@ function activeMarkdownPartId(message: LhMessage | undefined, view: readonly LhV
 			if (part.type === "step-start") {
 				if (part.sourceMessageId === message.id) return candidate;
 				candidate = undefined;
-			} else if (part.type === kind && candidate === undefined) candidate = part.id;
+			} else if ((part.type === kind || (kind === "text" && part.type === "reasoning")) && candidate === undefined) candidate = part.id;
 		}
 	}
 	return undefined;
