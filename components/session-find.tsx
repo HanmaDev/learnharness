@@ -56,9 +56,12 @@ export function sessionFindHasForegroundLayer(doc: Document, scope?: HTMLElement
 /** Mounted for the lifetime of ONE Chat (which is keyed by chatId). Closing
  * keeps the query/reading position; changing sessions resets all local state.
  * The bar lives outside scopeRef, so it never finds its own query or count. */
-export function SessionFind({ scopeRef, scrollContextRef }: {
+export function SessionFind({ scopeRef, scrollContextRef, reveal }: {
 	scopeRef: RefObject<HTMLDivElement | null>;
 	scrollContextRef: RefObject<SessionScrollContext | null>;
+	/** Windowed transcripts (fork perf, 2026-12-06): draw the rows that may hold the
+	 *  query (null releases them); resolves once they are on the page. */
+	reveal?: (query: string | null) => Promise<void>;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const [open, setOpen] = useState(false);
@@ -123,10 +126,16 @@ export function SessionFind({ scopeRef, scrollContextRef }: {
 		};
 		// New queries start at the session's first match. Reopening the retained
 		// query or receiving streamed content only refreshes; neither yanks scroll.
-		refresh(lastQueryRef.current !== query);
+		const selectFirst = lastQueryRef.current !== query;
 		lastQueryRef.current = query;
+		// A windowed transcript draws the matching rows first (a few per frame);
+		// the DOM is searched once they are all on the page.
+		let cancelled = false;
+		let revealing = !!reveal && !!query;
+		if (revealing) void reveal!(query).then(() => { if (cancelled) return; revealing = false; refresh(selectFirst); });
+		else { if (reveal) void reveal(null); refresh(selectFirst); }
 		const schedule = () => {
-			if (frame !== null) return;
+			if (revealing || frame !== null) return;
 			frame = window.requestAnimationFrame(() => { frame = null; refresh(false); });
 		};
 		const observer = new MutationObserver(schedule);
@@ -134,12 +143,15 @@ export function SessionFind({ scopeRef, scrollContextRef }: {
 			attributeFilter: ["hidden", "style", "class", "data-state", "aria-expanded"] });
 		window.addEventListener("resize", schedule);
 		return () => {
+			cancelled = true;
 			observer.disconnect();
 			window.removeEventListener("resize", schedule);
 			if (frame !== null) window.cancelAnimationFrame(frame);
 			clearSessionFindHighlights();
+			// Closing Find releases its rows; a new query's reveal supersedes this at once.
+			if (reveal) void reveal(null);
 		};
-	}, [open, query, scopeRef, scrollContextRef]);
+	}, [open, query, scopeRef, scrollContextRef, reveal]);
 
 	// Also clear on a session switch when Find was already closed.
 	useEffect(() => clearSessionFindHighlights, []);

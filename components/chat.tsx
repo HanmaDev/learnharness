@@ -84,6 +84,7 @@ import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/
 import type { PluginQuestionDraft } from "./session-core";
 import { SessionFind } from "@/components/session-find";
 import { SessionMessageNavigation } from "@/components/session-navigation";
+import { TranscriptRow, TranscriptWindow, estimateRowHeight, foldFindText, rowFindText } from "@/components/transcript-window";
 import { SelectionToolbar } from "@/components/selection-toolbar";
 import { createCiteAction, type CitationEditTarget } from "@/components/citation-actions";
 import { CitationActionsContext, type CitationActions } from "@/components/citation-chip";
@@ -217,6 +218,18 @@ export function retryFailedResponse(
 	void send({ type: "retry" });
 }
 
+/** Fork perf (2026-12-06): transcript windowing (components/transcript-window.tsx).
+ *  The newest rows are drawn on the server and on first paint; the rest are drawn
+ *  as they come near the screen. */
+const INITIAL_DRAWN_ROWS = 40;
+const rowIdOf = (m: { id?: string }, mi: number): string => m.id || `m-${mi}`;
+const rowEstimates = new WeakMap<object, number>();
+function rowEstimate(m: { role: string; parts: readonly { type: string; text?: string }[] }): number {
+	let h = rowEstimates.get(m);
+	if (h === undefined) rowEstimates.set(m, (h = estimateRowHeight(m.parts, m.role)));
+	return h;
+}
+
 /** useLayoutEffect that is silent during SSR (client components still render on the server in Next). */
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
@@ -347,6 +360,38 @@ export function Chat({
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
 	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
 	const newestTurnFrom = newestLearnerTurnFrom(messages);
+	// Windowing: only rows near the screen are drawn (learner decision, 2026-12-06).
+	const rowIds = useMemo(() => messages.map(rowIdOf), [messages]);
+	const [transcriptWindow] = useState(() => new TranscriptWindow(chatId, rowIds.slice(-INITIAL_DRAWN_ROWS)));
+	// While rendering, before the rows read their state: a new row near the end (or one
+	// whose id changed when the turn settled) is drawn from its first paint. Idempotent.
+	transcriptWindow.setOrder(rowIds);
+	const windowSourceRef = useRef({ messages, sourceTextParts });
+	windowSourceRef.current = { messages, sourceTextParts };
+	/** Draw the row that holds a teacher message's text (message links, citations).
+	 *  True when it was not drawn yet: the caller looks for it after the next frames. */
+	const revealSourceMessage = useCallback((sourceId: string): boolean => {
+		const { messages: list, sourceTextParts: first } = windowSourceRef.current;
+		const anchorPart = first.get(sourceId);
+		const mi = list.findIndex((m) => m.parts.some((p) => p.type === "text" && (anchorPart ? p.id === anchorPart : textPartMessageId(p.id) === sourceId)));
+		if (mi < 0) return false;
+		const id = rowIdOf(list[mi]!, mi);
+		if (transcriptWindow.isDrawn(id)) return false;
+		transcriptWindow.reveal(id);
+		return true;
+	}, [transcriptWindow]);
+	/** Find: draw the rows whose data holds the query (all of them, released on close). */
+	const findTexts = useRef(new WeakMap<object, string>());
+	const revealFindMatches = useCallback((query: string | null): Promise<void> => {
+		const folded = query ? foldFindText(query) : "";
+		const ids: string[] = [];
+		if (folded) windowSourceRef.current.messages.forEach((m, mi) => {
+			let text = findTexts.current.get(m);
+			if (text === undefined) findTexts.current.set(m, (text = rowFindText(m.parts)));
+			if (text.includes(folded)) ids.push(rowIdOf(m, mi));
+		});
+		return transcriptWindow.findRows(ids);
+	}, [transcriptWindow]);
 
 	// The reattach settled terminal → the sync-and-continue seam (below).
 	setReattachSettled(() => reattachSettledRef.current());
@@ -980,6 +1025,7 @@ export function Chat({
 	// composer, then its comment popover. The transcript's scroll element
 	// arrives late (StickToBottom attaches it), so it is reported up.
 	const [transcriptElement, setTranscriptElement] = useState<HTMLElement | null>(null);
+	useEffect(() => transcriptWindow.attach(transcriptElement), [transcriptWindow, transcriptElement]);
 	const [citationEdit, setCitationEdit] = useState<CitationEditTarget | null>(null);
 	const lastCiteInputRef = useRef<HTMLElement | null>(null);
 	const citeInput = useCallback(() => {
@@ -1067,16 +1113,21 @@ export function Chat({
 	const citationActions = useMemo<CitationActions>(() => ({
 		editComment: (citation, source) => setCitationEdit({ citation, link: source.link, start: source.start, host: source.host, input: source.host.closest<HTMLElement>("[data-file-path-input]") ?? undefined }),
 		openSource: (citation) => {
-			const context = scrollContextRef.current;
-			revealCitationSource({
-				transcript: transcriptElementRef.current,
-				scroll: context ? { scrollRef: context.scrollRef, stopScroll: context.stopScroll } : null,
-				citation,
-				currentChatId: chatId,
-				navigate: (href) => router.push(href),
-			});
+			const go = () => {
+				const context = scrollContextRef.current;
+				revealCitationSource({
+					transcript: transcriptElementRef.current,
+					scroll: context ? { scrollRef: context.scrollRef, stopScroll: context.stopScroll } : null,
+					citation,
+					currentChatId: chatId,
+					navigate: (href) => router.push(href),
+				});
+			};
+			// Windowing: an older passage may not be drawn yet; draw it, then go.
+			if (citation.chatId === chatId && revealSourceMessage(citation.messageId)) requestAnimationFrame(() => requestAnimationFrame(go));
+			else go();
 		},
-	}), [chatId, router]);
+	}), [chatId, router, revealSourceMessage]);
 	useEffect(() => {
 		if (dictation.active) {
 			dictationWasActiveRef.current = true;
@@ -1655,11 +1706,11 @@ export function Chat({
 		openImage: image => setFigureFocus({ image }),
 	}), []);
 	const rowCache = useRef(new WeakMap<object, { deps: readonly unknown[]; node: ReactNode }>());
+	const isLiveRow = (m: (typeof messages)[number], mi: number): boolean => mi === messages.length - 1
+		|| m.parts.some((p) => p.type === "data-plugin-problem-submission")
+		|| (malformedQuestions.length > 0 && m.parts.some((p) => malformedQuestions.some((call) => call.messageId === p.sourceMessageId && call.contentIndex === p.sourceContentIndex && call.toolCallId === p.toolCallId)));
 	const cachedRow = (m: (typeof messages)[number], mi: number, render: () => ReactNode): ReactNode => {
-		const live = mi === messages.length - 1
-			|| m.parts.some((p) => p.type === "data-plugin-problem-submission")
-			|| (malformedQuestions.length > 0 && m.parts.some((p) => malformedQuestions.some((call) => call.messageId === p.sourceMessageId && call.contentIndex === p.sourceContentIndex && call.toolCallId === p.toolCallId)));
-		if (live) return render();
+		if (isLiveRow(m, mi)) return render();
 		let anchors = "";
 		for (const part of m.parts) {
 			if (part.type !== "text") continue;
@@ -1825,10 +1876,10 @@ export function Chat({
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
 
-				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
+				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} reveal={revealFindMatches} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
 				<Conversation className="h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
-					<SessionMessageNavigation />
+					<SessionMessageNavigation reveal={revealSourceMessage} />
 					<TranscriptElementReporter onElement={setTranscriptElement} />
 					<ConversationContent className="min-h-full gap-0 p-0">
 						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
@@ -1839,7 +1890,9 @@ export function Chat({
 								/>
 							)}
 
-							{messages.map((m, mi) => cachedRow(m, mi, () =>
+							{messages.map((m, mi) => (
+							<TranscriptRow key={rowIdOf(m, mi)} win={transcriptWindow} id={rowIdOf(m, mi)} estimate={rowEstimate(m)} pinned={isLiveRow(m, mi)}>
+							{cachedRow(m, mi, () =>
 								m.role === "user" && isSubagentSteer(m) ? (
 									// Sub-agent delivery (wake-pipeline steer): NO message bubble — the
 									// artifact card sits in the transcript column directly, full width
@@ -2070,7 +2123,9 @@ export function Chat({
 									</Message>
 									)}
 								</Fragment>
-							)))}
+							))}
+							</TranscriptRow>
+							))}
 
 							{/* THE placeholder, ACTION-gated (owner, optimistic round
 							    3, 2026-10-02): spinner + shimmered Thinking… from the

@@ -557,6 +557,32 @@ export function concludedByDismissalPair(
  *  subject is the call, not a dangling result). */
 /** The ids of tool calls whose results are CLEAN (not errored) — the only
  *  calls that ever happened, per the honest-activation ruling. */
+/** Fork perf (2026-12-06): what the view rebuild looks up for every tool call and
+ *  every finished problem, built once per message list instead of a full scan per
+ *  lookup (that was O(messages x calls): ~35 ms per streamed chunk on a 3,000-message
+ *  practice session). Same answers as the scans: the FIRST matching message wins. */
+export interface MessageIndex {
+	/** Assistant message id -> its index. */
+	readonly assistantById: ReadonlyMap<string, number>;
+	/** Tool call id -> index of the first assistant message that holds it. */
+	readonly callOwner: ReadonlyMap<string, number>;
+	/** cleanToolCallIds(messages). */
+	readonly clean: ReadonlySet<string>;
+}
+
+export function indexMessages(messages: readonly LhMessage[]): MessageIndex {
+	const assistantById = new Map<string, number>();
+	const callOwner = new Map<string, number>();
+	messages.forEach((m, i) => {
+		if ((m as { role?: string }).role !== "assistant") return;
+		if (!assistantById.has(m.id)) assistantById.set(m.id, i);
+		for (const block of (m as AssistantMessage).content) {
+			if (block.type === "toolCall" && !callOwner.has(block.id)) callOwner.set(block.id, i);
+		}
+	});
+	return { assistantById, callOwner, clean: cleanToolCallIds(messages) };
+}
+
 function cleanToolCallIds(messages: readonly LhMessage[]): Set<string> {
 	const ids = new Set<string>();
 	for (const m of messages) {
@@ -568,12 +594,14 @@ function cleanToolCallIds(messages: readonly LhMessage[]): Set<string> {
 }
 
 /** Common practice pose recognition, independent of the currently enabled plugins. */
-export function practiceProblemForCall(messages: readonly LhMessage[], occurrence: PluginSubmissionOccurrence): { input: unknown; pluginProblem?: PluginProblemSnapshot } | null {
-	const owner = messages.find(message => message.id === occurrence.messageId && message.role === "assistant") as (AssistantMessage & { id: string }) | undefined;
+export function practiceProblemForCall(messages: readonly LhMessage[], occurrence: PluginSubmissionOccurrence, index?: MessageIndex): { input: unknown; pluginProblem?: PluginProblemSnapshot } | null {
+	const owner = (index
+		? messages[index.assistantById.get(occurrence.messageId) ?? -1]
+		: messages.find(message => message.id === occurrence.messageId && message.role === "assistant")) as (AssistantMessage & { id: string }) | undefined;
 	const call = owner?.content[occurrence.contentIndex];
 	if (call?.type !== "toolCall" || call.id !== occurrence.toolCallId || call.name !== occurrence.toolName) return null;
 	if (call.name === PRACTICE_PROBLEM_TOOL) return { input: call.arguments };
-	const pluginProblem = pluginProblemForCall(messages, occurrence);
+	const pluginProblem = pluginProblemForCall(messages, occurrence, index);
 	return pluginProblem ? { input: pluginProblem.input, pluginProblem } : null;
 }
 
@@ -583,8 +611,9 @@ export function practiceProblemForCall(messages: readonly LhMessage[], occurrenc
 export function modelSolutionForConclude(
 	messages: readonly LhMessage[],
 	concludeCallId: string,
+	index?: MessageIndex,
 ): string | undefined {
-	const input = problemInputForConclude(messages, concludeCallId);
+	const input = problemInputForConclude(messages, concludeCallId, index);
 	return typeof input?.modelSolution === "string" ? input.modelSolution : undefined;
 }
 
@@ -597,8 +626,9 @@ export function modelSolutionForConclude(
 export function problemInputForConclude(
 	messages: readonly LhMessage[],
 	concludeCallId: string,
+	index?: MessageIndex,
 ): { statement?: unknown; mode?: unknown; target?: unknown; modelSolution?: unknown } | undefined {
-	let mi = messages.findIndex(
+	let mi = index ? (index.callOwner.get(concludeCallId) ?? -1) : messages.findIndex(
 		(m) =>
 			(m as { role?: string }).role === "assistant" &&
 			(m as AssistantMessage).content.some(
@@ -607,7 +637,7 @@ export function problemInputForConclude(
 	);
 	if (mi < 0) return undefined;
 	const concludeMessageIndex = mi;
-	const clean = cleanToolCallIds(messages);
+	const clean = index?.clean ?? cleanToolCallIds(messages);
 	for (; mi >= 0; mi--) {
 		const m = messages[mi]!;
 		if ((m as { role?: string }).role !== "assistant") continue;
@@ -618,7 +648,7 @@ export function problemInputForConclude(
 		for (let bi = lastIndex; bi >= 0; bi--) {
 			const block = assistant.content[bi]!;
 			if (block.type !== "toolCall" || !clean.has(block.id)) continue;
-			const problem = practiceProblemForCall(messages, { messageId: m.id, contentIndex: bi, toolCallId: block.id, toolName: block.name });
+			const problem = practiceProblemForCall(messages, { messageId: m.id, contentIndex: bi, toolCallId: block.id, toolName: block.name }, index);
 			if (!problem) continue;
 			return (problem.input ?? undefined) as
 				| { statement?: unknown; mode?: unknown; target?: unknown; modelSolution?: unknown }

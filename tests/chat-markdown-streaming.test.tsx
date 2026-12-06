@@ -15,6 +15,9 @@ test("the real transcript repairs only the arriving Markdown part, and finishes 
 	const stream = new ReadableStream<Uint8Array>({ start(controller) { writer = controller; } });
 	const frame = (type: string, message: LhMessage) => act(async () => {
 		writer.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, message })}\n\n`));
+		// Fork perf: while streaming, the view redraws at most once per screen frame.
+		await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 	});
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 	Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });

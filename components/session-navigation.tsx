@@ -31,8 +31,15 @@ export function scrollSessionTarget(target: Range | HTMLElement, scope: HTMLElem
  * frame-chained rAF proved cancellable mid-flight in dev (the owner's
  * every-link-lands-at-bottom report, 2026-10-13) — a synchronous tick that
  * retries until both elements exist has no cancellation window. */
-export function SessionMessageNavigation() {
+export function SessionMessageNavigation({ reveal }: {
+	/** Windowed transcripts (fork perf, 2026-12-06): draw the row holding this
+	 *  message when it is not on the page; true when it will appear shortly. */
+	reveal?: (messageId: string) => boolean;
+} = {}) {
 	const context = useStickToBottomContext();
+	const revealRef = useRef(reveal);
+	revealRef.current = reveal;
+	const retry = useRef<number | null>(null);
 	// ABSORB IDENTITY CHURN (the 2026-10-13 heisenbug): use-stick-to-bottom
 	// re-creates stopScroll (and thus this context) while its initial scroll
 	// settles. Reading it through a ref keeps `jump`'s identity STABLE, so the
@@ -59,6 +66,9 @@ export function SessionMessageNavigation() {
 		const messageId = messageIdFromHash(hash);
 		const main = scrollRef.current;
 		const target = messageId ? document.getElementById(messageAnchorId(messageId)) : null;
+		// Draw the passage's row once per arrival (windowed transcript); a passage that
+		// was reached and later dropped from the page is not brought back.
+		if (main && !target && messageId && lastJump.current?.hash !== hash) revealRef.current?.(messageId);
 		if (!main || !target || !main.contains(target)) return false;
 		if (lastJump.current?.hash === hash && lastJump.current.target === target) return true;
 		stopScroll();
@@ -85,17 +95,33 @@ export function SessionMessageNavigation() {
 			// lastJump guard. ~20s watchdog covers a cold compile (observed
 			// 6.8s SSR flush) or slow first load; a deleted-message anchor
 			// gives up and the session opens as-is.
-			if (++ticks > 300) window.clearInterval(id);
+			if (++ticks > 300) stop();
 			else jump();
 		}, 64);
-		return () => window.clearInterval(id);
+		// Fork perf (windowed transcript): once the learner scrolls, types or clicks
+		// after arriving, the watch ends; a passage dropped from the page and drawn
+		// again later must not pull them back.
+		const takeOver = () => { if (lastJump.current) stop(); };
+		const inputs = ["wheel", "keydown", "pointerdown", "touchstart"] as const;
+		function stop() {
+			window.clearInterval(id);
+			for (const type of inputs) window.removeEventListener(type, takeOver, true);
+		}
+		for (const type of inputs) window.addEventListener(type, takeOver, { capture: true, passive: true });
+		return stop;
 	}, [jump]);
 
 	useEffect(() => {
 		const onHash = () => {
 			lastJump.current = null;
 			clearFlash();
-			jump();
+			if (retry.current !== null) { window.clearInterval(retry.current); retry.current = null; }
+			if (jump()) return;
+			// The passage may still be drawing (windowed transcript): retry briefly.
+			let ticks = 0;
+			retry.current = window.setInterval(() => {
+				if (jump() || ++ticks > 30) { window.clearInterval(retry.current!); retry.current = null; }
+			}, 64);
 		};
 		window.addEventListener("hashchange", onHash);
 		window.addEventListener("popstate", onHash);
@@ -104,6 +130,7 @@ export function SessionMessageNavigation() {
 		return () => {
 			window.removeEventListener("hashchange", onHash);
 			window.removeEventListener("popstate", onHash);
+			if (retry.current !== null) { window.clearInterval(retry.current); retry.current = null; }
 		};
 	}, [jump, clearFlash]);
 	return null;

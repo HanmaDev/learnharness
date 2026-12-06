@@ -44,8 +44,22 @@ export function useChatSession({ chatId, initialMessages, initialError, initiall
 	// error banner. The empty-session bug, 2026-09-26.)
 	const [version, bump] = useReducer((n: number) => n + 1, 0);
 	useEffect(() => {
-		model.onChange = bump;
+		// Fork perf (2026-12-06): streamed chunks arrive many times per frame, and each
+		// redraw rebuilds the session view; while streaming, redraw at most once per
+		// frame. Any other change (status, errors, sends) still redraws at once and
+		// flushes a pending frame.
+		let frame: number | null = null;
+		const flush = () => {
+			if (frame !== null) cancelAnimationFrame(frame);
+			frame = null;
+			bump();
+		};
+		model.onChange = () => {
+			if (model.status !== "streaming" || typeof requestAnimationFrame !== "function") { flush(); return; }
+			if (frame === null) frame = requestAnimationFrame(() => { frame = null; bump(); });
+		};
 		return () => {
+			if (frame !== null) cancelAnimationFrame(frame);
 			model.onChange = undefined;
 		};
 	}, [model, bump]);

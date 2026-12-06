@@ -851,6 +851,14 @@ body {
 	contain-intrinsic-block-size: auto 800px;
 }
 
+/* Windowed transcript (fork perf, 2026-12-06): rows far from the screen are not
+   drawn at all, so a drawn row must have its real height at once (an 800px
+   estimate would make the window draw and drop rows on wrong positions). */
+[data-transcript-row] [data-older-transcript-row] {
+	content-visibility: visible;
+	contain-intrinsic-block-size: none;
+}
+
 /* Source-message arrival: a brief, static theme-colored spotlight. */
 .lh-source-passage {
 	scroll-margin-top: 1rem;

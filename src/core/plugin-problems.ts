@@ -239,8 +239,10 @@ export function pluginProblemById(messages: readonly LhMessage[], problemId: str
 /** Associate only the actual result batch belonging to this physical call occurrence.
  * Pose ACKs persist in practice, so no second annotation/stream-ledger protocol is needed.
  */
-export function pluginProblemForCall(messages: readonly LhMessage[], occurrence: PluginQuestionOccurrence): PluginProblemSnapshot | null {
-  const mi = messages.findIndex(message => message.id === occurrence.messageId && message.role === "assistant");
+export function pluginProblemForCall(messages: readonly LhMessage[], occurrence: PluginQuestionOccurrence, index?: { readonly assistantById: ReadonlyMap<string, number> }): PluginProblemSnapshot | null {
+  // Fork perf: the view rebuild passes its once-built index (no scan per tool call).
+  const mi = index ? (index.assistantById.get(occurrence.messageId) ?? -1)
+    : messages.findIndex(message => message.id === occurrence.messageId && message.role === "assistant");
   if (mi < 0) return null;
   const owner = messages[mi] as { content: { type: string; id?: string; name?: string }[] };
   const call = owner.content[occurrence.contentIndex];

@@ -1,9 +1,20 @@
 import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
-import { pendingPluginQuestionOf, activeProblemOf } from "@/src/core";
+import { pendingPluginQuestionOf, activeProblemOf, browserMessages } from "@/src/core";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	if (new URL(req.url).searchParams.get("view") === "stats") {
+	const view = new URL(req.url).searchParams.get("view");
+	// Fork perf: one-field reads (the model picker, the coverage ring) instead of the
+	// whole record, which is megabytes for a long session.
+	if (view === "settings" || view === "coverage") {
+		// The model picker's read on open was the full GET, whose stale-plugin-question
+		// reconcile (a no-op without a pending plugin question) rode along: keep it.
+		if (view === "settings") await reconcilePluginQuestionCompatibility(stores.chatStore, id);
+		const chat = getChat(id);
+		if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
+		return Response.json(view === "settings" ? { settings: chat.settings } : { coverage: sessionCoverage(id) });
+	}
+	if (view === "stats") {
 		// Stats refreshes don't adopt history or need plugin availability.
 		const chat = getChat(id);
 		// Fork: the plan target date rides along (the teacher's plan tool can set it mid-turn).
@@ -40,7 +51,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	const { imageSnapshots: _imageSnapshots, ...record } = chat;
 	return Response.json({
 		...record,
-		messages: chat.messages,
+		// Fork perf: without tool-result image bytes (never drawn).
+		messages: browserMessages(chat.messages),
 		pluginQuestionAvailability: pluginQuestionAvailabilityOf(chat, questionResolver),
 		pluginProblemAvailability: pluginProblemAvailabilityOf(chat, problemResolver),
 		pricing: sessionCost(chat),

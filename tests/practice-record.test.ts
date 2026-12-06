@@ -28,7 +28,7 @@ import {
 } from "../src/core/native-messages.ts";
 import { CONCLUDE_ACK_TEXT } from "../src/core/contracts/chat.ts";
 import { dismissAppends, inputAppends, parseChatInput, parseDismissInput } from "../src/core/input-events.ts";
-import { modelSolutionForConclude } from "../src/core/native-messages.ts";
+import { indexMessages, modelSolutionForConclude, practiceProblemForCall, problemInputForConclude } from "../src/core/native-messages.ts";
 import { projectView } from "../src/core/index.ts";
 
 // ── builders (native-shaped test fixtures) ───────────────────────────────────
@@ -373,6 +373,42 @@ describe("needsContinuation (a persisted pose ack owes nothing)", () => {
 
 
 // ── the reveal join (owner round, 2026-10-05) ───────────────────────────────
+
+describe("indexed lookups (fork perf, 2026-12-06): one index per view rebuild, same answers as the scans", () => {
+	const rejected = problemPose("call_bad", "refused");
+	(rejected[1]! as unknown as { isError: boolean }).isError = true;
+	const records: Record<string, LhMessage[]> = {
+		multi: [...problemPose("call_p1", "first"), ...concludeCall("solved"), ...problemPose("call_p2", "second"), ...concludeCall("movedOn")],
+		refused: [...rejected, ...concludeCall("solved")],
+		refusedAfterClean: [...problemPose("call_p1", "first"), ...rejected, ...concludeCall("solved")],
+		danglingConclude: [...problemPose("call_p1", "first"), concludeCall("solved")[0]!],
+		noPose: concludeCall("solved"),
+	};
+	for (const [name, messages] of Object.entries(records)) {
+		it(`agrees on the "${name}" record`, () => {
+			const index = indexMessages(messages);
+			for (const id of ["call_conclude_solved", "call_conclude_movedOn", "call_missing"]) {
+				assert.deepEqual(problemInputForConclude(messages, id, index), problemInputForConclude(messages, id), id);
+				assert.equal(modelSolutionForConclude(messages, id, index), modelSolutionForConclude(messages, id), id);
+			}
+			messages.forEach((m) => {
+				if (m.role !== "assistant") return;
+				(m as AssistantMessage).content.forEach((block, contentIndex) => {
+					if (block.type !== "toolCall") return;
+					const occurrence = { messageId: m.id, contentIndex, toolCallId: block.id, toolName: block.name };
+					assert.deepEqual(practiceProblemForCall(messages, occurrence, index), practiceProblemForCall(messages, occurrence));
+				});
+			});
+		});
+	}
+
+	it("the first message wins on a repeated id, as with the scans", () => {
+		const messages = [...problemPose("call_p1", "first"), ...problemPose("call_p1", "again"), ...concludeCall("solved")];
+		const index = indexMessages(messages);
+		assert.equal(index.callOwner.get("call_p1"), 0);
+		assert.equal(modelSolutionForConclude(messages, "call_conclude_solved", index), modelSolutionForConclude(messages, "call_conclude_solved"));
+	});
+});
 
 describe("modelSolutionForConclude (the conclusion's hero is the pose's commitment)", () => {
 	it("returns the cleanly-posed problem's modelSolution before the conclude", () => {
