@@ -62,13 +62,61 @@ function createChat(title: string, kind?: "practice"): ChatRecord {
  *  lazy migration means existing files only get stamped on their next write.
  *  A future-version guard lives on the read side (getChat). */
 function writeChat(record: ChatRecord): void {
-	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: true });
+	const file = chatFile(record.id);
+	try {
+		writeFileAtomicSync(file, JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: true });
+	} finally {
+		forgetCached(file);
+	}
+}
+
+/** Fork (moved from the lh-popravke plugin): parsed chat files are cached until the file
+ *  changes. Every request used to read and parse the whole file again (and every chat for
+ *  the session list), so chats with many pictures took a long time to open. The key is the
+ *  file's size, times and inode, so a change made by anyone (the other computer through
+ *  OneDrive too) is seen. A hit returns a fresh copy, because callers change the record.
+ *  The cache lives on globalThis: Next bundles this module into several chunks, and they
+ *  must share one cache so a write in one of them clears it for all. */
+type ReadCache = {
+	records: Map<string, { key: string; size: number; record: unknown }>;
+	summaries: Map<string, { key: string; summary: ChatSummary }>;
+};
+const READ_CACHE_BYTES = 300 * 1024 * 1024; // JSON text kept parsed; over this the cache starts again
+const readCache: ReadCache = ((globalThis as { [k: symbol]: ReadCache | undefined })[Symbol.for("lh.chats.readCache")] ??= {
+	records: new Map(),
+	summaries: new Map(),
+});
+
+function statKey(file: string): { key: string; size: number } {
+	const st = fs.statSync(/* turbopackIgnore: true */ file);
+	return { key: `${st.size}|${st.mtimeMs}|${st.ctimeMs}|${st.ino}`, size: st.size };
+}
+
+function forgetCached(file: string): void {
+	readCache.records.delete(file);
+	readCache.summaries.delete(file);
+}
+
+/** Same result as JSON.parse(fs.readFileSync(file)), parsed again only when the file changed.
+ *  Throws like readFileSync when the file is missing. */
+function readChatFile(file: string): unknown {
+	// Stat before reading: a write in between only makes the next call read again.
+	const { key, size } = statKey(file);
+	const hit = readCache.records.get(file);
+	if (hit && hit.key === key) return structuredClone(hit.record);
+	const record: unknown = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ file, "utf-8"));
+	readCache.records.delete(file);
+	let total = size;
+	for (const entry of readCache.records.values()) total += entry.size;
+	if (total > READ_CACHE_BYTES) readCache.records.clear();
+	readCache.records.set(file, { key, size, record });
+	return structuredClone(record);
 }
 
 function getChat(id: string): ChatRecord | null {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ chatFile(id), "utf-8"));
+		parsed = readChatFile(chatFile(id));
 	} catch {
 		return null;
 	}
@@ -90,49 +138,69 @@ function listChats(): ChatSummary[] {
 		return fs
 			.readdirSync(/* turbopackIgnore: true */ PATHS.chats)
 			.filter((f) => f.endsWith(".json"))
-			.map((f) => getChat(f.slice(0, -5)))
-			.filter((r): r is ChatRecord => r !== null)
-			.map(({ messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, cards: _cards, notes: _notes, sideThreads: _sideThreads, mistakes: _mistakes, sideChats: _sideChats, ...summary }) => {
-				// Per-record isolation (Wave B): a record whose messages fail the
-				// projection (e.g. pre-Wave-B UIMessage-format scratch — the
-				// zero-back-compat wipe makes these "corrupt") must not blank the
-				// whole sidebar — same isolation getChat's per-file catch gives.
-				try {
-					return {
-						// turns and extractions stay out of the list payload (list =
-						// summaries; usage aggregates ride the full record, the picker
-						// never needs them).
-						...summary,
-						// Normalized kind: absent record field reads as teach.
-						kind: summary.kind ?? "teach",
-						messageCount: messages.length,
-						// Record-derived status for the session picker: phase from the
-						// transcript's explicit events (probe_done concluded / verdict
-						// accepted — docs/archive/probe-teach-split.md §4), pending question
-						// from the native dangling-call scan. Wave D: both folds read
-						// the NATIVE record (core/phases.ts phaseAt3Lh +
-						// native-messages.ts danglingQuestionOf). Liveness (busy) is
-						// NOT record-derived — the API route merges it (ChatListItem).
-						phase: phaseAt3Lh(messages),
-						pendingQuestion: danglingQuestionOf(messages) !== null,
-						// Practice: a posed problem with no conclude (the sidebar's
-						// "Problem waiting"); false on teaching sessions, which
-						// have no problem tool.
-						pendingProblem: activeProblemOf(messages) !== null,
-						// Fork: the sidebar's progress badge.
-						...(tree && tree.nodes.length > 0
-							? { planPercent: Math.round((deriveDoneNodes(tree, messages).size / tree.nodes.length) * 100) }
-							: {}),
-					};
-				} catch (err) {
-					console.error(`[chat ${summary.id}] summary projection failed:`, err);
-					return null;
-				}
-			})
+			.map((f) => cachedSummary(f.slice(0, -5)))
 			.filter((s) => s !== null)
 			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 	} catch {
 		return [];
+	}
+}
+
+/** Fork: one chat's list entry, kept until its file changes (same key as readChatFile), so
+ *  the session list no longer copies every full chat on each refresh. */
+function cachedSummary(id: string): ChatSummary | null {
+	let file: string;
+	let key: string;
+	try {
+		file = chatFile(id);
+		key = statKey(file).key;
+	} catch {
+		return null; // invalid id or gone: getChat's answer too
+	}
+	const hit = readCache.summaries.get(file);
+	if (hit && hit.key === key) return structuredClone(hit.summary);
+	const record = getChat(id);
+	const summary = record && chatSummary(record);
+	if (!summary) return null;
+	readCache.summaries.set(file, { key, summary });
+	return structuredClone(summary);
+}
+
+function chatSummary({ messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, cards: _cards, notes: _notes, sideThreads: _sideThreads, mistakes: _mistakes, sideChats: _sideChats, ...summary }: ChatRecord): ChatSummary | null {
+	// Per-record isolation (Wave B): a record whose messages fail the
+	// projection (e.g. pre-Wave-B UIMessage-format scratch — the
+	// zero-back-compat wipe makes these "corrupt") must not blank the
+	// whole sidebar — same isolation getChat's per-file catch gives.
+	try {
+		return {
+			// turns and extractions stay out of the list payload (list =
+			// summaries; usage aggregates ride the full record, the picker
+			// never needs them).
+			...summary,
+			// Normalized kind: absent record field reads as teach.
+			kind: summary.kind ?? "teach",
+			messageCount: messages.length,
+			// Record-derived status for the session picker: phase from the
+			// transcript's explicit events (probe_done concluded / verdict
+			// accepted — docs/archive/probe-teach-split.md §4), pending question
+			// from the native dangling-call scan. Wave D: both folds read
+			// the NATIVE record (core/phases.ts phaseAt3Lh +
+			// native-messages.ts danglingQuestionOf). Liveness (busy) is
+			// NOT record-derived — the API route merges it (ChatListItem).
+			phase: phaseAt3Lh(messages),
+			pendingQuestion: danglingQuestionOf(messages) !== null,
+			// Practice: a posed problem with no conclude (the sidebar's
+			// "Problem waiting"); false on teaching sessions, which
+			// have no problem tool.
+			pendingProblem: activeProblemOf(messages) !== null,
+			// Fork: the sidebar's progress badge.
+			...(tree && tree.nodes.length > 0
+				? { planPercent: Math.round((deriveDoneNodes(tree, messages).size / tree.nodes.length) * 100) }
+				: {}),
+		};
+	} catch (err) {
+		console.error(`[chat ${summary.id}] summary projection failed:`, err);
+		return null;
 	}
 }
 
@@ -219,6 +287,7 @@ function renameChat(id: string, title: string): ChatRecord {
  *  choreography (core/graph-deletion.ts), not the store's. */
 function deleteChat(id: string): boolean {
 	try {
+		forgetCached(chatFile(id));
 		fs.unlinkSync(chatFile(id));
 		removeLeftoverTemps(chatFile(id));
 		emit("chats-changed", {}); // only a real removal — the present-entry law

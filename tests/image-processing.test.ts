@@ -160,6 +160,23 @@ test("PNG wins first under cap even when JPEG is smaller", async () => {
 	assert.equal(result.data, candidates[0]!.data);
 });
 
+test("fork: a JPEG photo stays JPEG even when its PNG would fit under the cap", async () => {
+	const image = photon.PhotonImage.new_from_byteslice(png(96, 96, true));
+	let photo: Buffer;
+	try { photo = Buffer.from(image.get_bytes_jpeg(90)); } finally { image.free(); }
+	const candidates = encodings(photo, 95, 95);
+	const cap = candidates[0]!.data.length + 1;
+	assert.ok(candidates.every((candidate) => candidate.data.length < cap), "every encoding fits, so only the order decides");
+	for (const mime of ["image/jpeg", "image/jpg"]) {
+		const result = await resizeImage(photo, mime, { maxWidth: 95, maxBytes: cap });
+		assert.ok(result);
+		assert.equal(result.mimeType, "image/jpeg");
+		assert.equal(result.data, candidates[1]!.data, "the caller's JPEG quality comes first for photos");
+	}
+	const pngFirst = await resizeImage(png(96, 96, true), "image/png", { maxWidth: 95, maxBytes: cap });
+	assert.equal(pngFirst?.mimeType, "image/png", "screenshots and diagrams keep PNG first");
+});
+
 test("JPEG quality selection is native first-fit [80,85,70,55,40], not smallest output", async () => {
 	const bytes = png(96, 96, true);
 	const candidates = encodings(bytes, 96, 96);

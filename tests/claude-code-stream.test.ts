@@ -41,7 +41,7 @@ import { CLAUDE_CODE_MODELS, createClaudeCodeProvider } from "../src/agent/claud
 import { authEnvRecord } from "../src/core/auth-env.ts";
 import { ClaudeLaunchError } from "../src/agent/claude-code/launch.ts";
 import { createClaudeCodeStreamFunction, toClaudeArgs, toEffort, type RunClaude } from "../src/agent/claude-code/stream.ts";
-import { toStreamJsonLine } from "../src/agent/claude-code/transcript.ts";
+import { TOOL_NAME_NOTE, toStreamJsonLine } from "../src/agent/claude-code/transcript.ts";
 import { runSubagent } from "../src/agent/subagents/pi-run.ts";
 import { runResearcherAgent } from "../src/agent/subagents/researcher.ts";
 import { configureWorkerRequestAdmission, createWorkerRequestScope, workerRequestStream } from "../src/agent/worker-request-admission.ts";
@@ -868,7 +868,8 @@ test("cwd is an empty temp dir; prompt and mcp config live in a separate private
 	assert.notEqual(privateDir, call.cwd);
 	assert.ok(!privateDir.startsWith(call.cwd + sep));
 	assert.equal(dirname(getFlagValue(call.args, "--mcp-config")), privateDir);
-	assert.equal(call.systemPrompt, "You are a tutor.");
+	// Fork: with tools present, the constant tool-name note follows the prompt.
+	assert.equal(call.systemPrompt, `You are a tutor.\n\n${TOOL_NAME_NOTE}`);
 	// Windows has no POSIX permission bits.
 	if (process.platform !== "win32") assert.equal(call.mcpConfigMode, 0o600);
 
@@ -1280,7 +1281,7 @@ test("user message after tool results starts fresh with unfinished calls in the 
 	await assertCleanedUp(oldCall);
 
 	const stdin = readFileSync(stdinFile, "utf8");
-	assert.ok(stdin.includes('[tool call read] {\\"path\\":\\"a\\"}'), stdin);
+	assert.ok(stdin.includes('[tool call mcp__learnharness__read] {\\"path\\":\\"a\\"}'), stdin);
 	assert.ok(stdin.includes("wait, explain sockets first"), stdin);
 });
 
@@ -1375,8 +1376,8 @@ test("a tool result arriving after the idle timeout starts fresh with the call a
 	await assertCleanedUp(getOnlyCall(fresh.calls));
 
 	const stdin = readFileSync(stdinFile, "utf8");
-	assert.ok(stdin.includes('[tool call read] {\\"path\\":\\"a\\"}'), stdin);
-	assert.ok(stdin.includes("[tool result read]"), stdin);
+	assert.ok(stdin.includes('[tool call mcp__learnharness__read] {\\"path\\":\\"a\\"}'), stdin);
+	assert.ok(stdin.includes("[tool result mcp__learnharness__read]"), stdin);
 	assert.ok(stdin.includes("contents of a"), stdin);
 });
 
@@ -1394,7 +1395,7 @@ test("an admitted parked child still expires and its tool result falls back to f
 	await assertCleanedUp(getOnlyCall(waiting.calls));
 	const reply = await runTurn(scope.streamFn, [HI, message, toToolResult(HELD_READ, "worker evidence")]);
 	assert.equal(getText(reply), "hello there");
-	assert.match(readFileSync(stdinFile, "utf8"), /\[tool result read\].*worker evidence/s);
+	assert.match(readFileSync(stdinFile, "utf8"), /\[tool result mcp__learnharness__read\].*worker evidence/s);
 	await assertCleanedUp(getOnlyCall(fresh.calls));
 });
 

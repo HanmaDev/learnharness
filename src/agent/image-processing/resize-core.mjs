@@ -32,7 +32,9 @@ function encodeCandidate(buffer, mimeType) {
  *
  * Strategy for staying under maxBytes:
  * 1. First resize to maxWidth/maxHeight
- * 2. Try PNG first, then JPEG qualities in insertion order (first under cap wins)
+ * 2. Try PNG first, then JPEG qualities in insertion order (first under cap wins).
+ *    Fork: a JPEG input (a photo) tries the JPEG qualities first and PNG last, because a
+ *    photo as PNG is ~10x larger (3-5 MB per picture) and made chats slow to open.
  * 3. If still too large, try the remaining JPEG qualities
  * 4. If still too large, progressively reduce dimensions until 1x1
  */
@@ -78,16 +80,15 @@ export async function resizeImageInProcess(inputBytes, mimeType, options) {
         function tryEncodings(width, height, jpegQualities) {
             const resized = photon.resize(image, width, height, photon.SamplingFilter.Lanczos3);
             try {
-                const candidates = [encodeCandidate(resized.get_bytes(), "image/png")];
-                for (const quality of jpegQualities) {
-                    candidates.push(encodeCandidate(resized.get_bytes_jpeg(quality), "image/jpeg"));
-                }
-                return candidates;
+                const png = encodeCandidate(resized.get_bytes(), "image/png");
+                const jpegs = jpegQualities.map((quality) => encodeCandidate(resized.get_bytes_jpeg(quality), "image/jpeg"));
+                return jpegFirst ? [...jpegs, png] : [png, ...jpegs];
             }
             finally {
                 resized.free();
             }
         }
+        const jpegFirst = /jpe?g/i.test(mimeType || "");
         const qualitySteps = Array.from(new Set([opts.jpegQuality, 85, 70, 55, 40]));
         let currentWidth = targetWidth;
         let currentHeight = targetHeight;
