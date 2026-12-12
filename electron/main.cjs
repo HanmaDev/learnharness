@@ -41,6 +41,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
+const { performance } = require("node:perf_hooks");
 
 // Mirrors SIDEBAR_AUTOCLOSE in components/sidebar.tsx — keep in sync (the
 // renderer owns the number; this is the IPC widen target).
@@ -178,6 +179,22 @@ if (process.argv.includes("--browser-service")) {
 	}
 }
 
+// Fork (2026-12-12, launch speed): one main.log line per launch with the time of each step,
+// counted from the start of this process (docs/fork-plans/launch-speed-plan.md), e.g.
+// "startup: app ready 0.6 s · startup window 1.0 s · … · window shown 7.2 s".
+const startupMarks = [];
+let startupLogged = false;
+function markStartup(label) {
+	if (startupLogged || startupMarks.some(([seen]) => seen === label)) return;
+	startupMarks.push([label, performance.now()]);
+}
+function logStartupTimes() {
+	if (startupLogged) return;
+	startupLogged = true;
+	const steps = [...startupMarks].sort((a, b) => a[1] - b[1]);
+	log(`startup: ${steps.map(([label, ms]) => `${label} ${(ms / 1000).toFixed(1)} s`).join(" · ")}`);
+}
+
 let serverProcess = null;
 let chatgpt = null;
 let chatgptChild = null;
@@ -277,7 +294,11 @@ function startServer(port) {
 		serverProcess = child;
 		chatgptChild = attachChatGPTChild(child, chatgpt);
 		subscriptionChild = attachSubscriptionChild(child, subscriptions);
-		const fwd = (buf) => buf.toString().trimEnd().split("\n").forEach((l) => l && log(`server: ${l}`));
+		const fwd = (buf) => buf.toString().trimEnd().split("\n").forEach((l) => {
+			if (!l) return;
+			if (l.includes("Ready in")) markStartup("server Ready");
+			log(`server: ${l}`);
+		});
 		child.stdout.on("data", fwd);
 		child.stderr.on("data", fwd);
 		child.on("exit", (code, signal) => {
@@ -867,9 +888,13 @@ async function main() {
 	process.on("SIGHUP", killServer);
 
 	await app.whenReady();
+	markStartup("app ready");
 	// Only the packaged app waits for its own server; dev points at a running one.
-	if (!process.env.LH_DEV_URL) await showStartupWindow();
+	if (!process.env.LH_DEV_URL) { await showStartupWindow(); markStartup("startup window"); }
 	if (!process.env.LH_DEV_URL && !deviceStartup()) { app.quit(); return; }
+	// Its dialogs (another computer has it open, conflict copies) wait on the learner:
+	// a separate mark keeps that wait from looking like startup cost.
+	if (!process.env.LH_DEV_URL) markStartup("device check");
 
 	// Read the same record/custom theme the server uses before constructing
 	// any native window, including the external development shell.
@@ -920,6 +945,7 @@ async function main() {
 			log(`restore check FAILED: ${err && err.stack ? err.stack : err}`);
 		}
 		safeBackup("start");
+		markStartup("backup");
 		setInterval(() => safeBackup("periodic"), BACKUP_EVERY_MS).unref();
 		app.on("before-quit", () => safeBackup("quit"));
 		log(`starting server: ${serverEntry()}`);
@@ -927,7 +953,9 @@ async function main() {
 		// Closed the starting window already: don't start a server for nobody.
 		if (quitting) return;
 		await startServer(new URL(url).port);
+		markStartup("server spawned");
 		await waitUntilUp(url);
+		markStartup("server up");
 		log(`server up: ${url}`);
 	} else {
 		log(`dev mode: ${devUrl} — waiting for server`);
@@ -1054,6 +1082,8 @@ async function main() {
 	// The starting window goes once the real one is on screen (shown first,
 	// so the window count never drops to zero in between).
 	win.once("ready-to-show", () => {
+		markStartup("window shown");
+		logStartupTimes();
 		if (startupWin && !startupWin.isDestroyed()) {
 			const b = startupWin.getBounds();
 			if (startupWin.isMaximized()) win.maximize();

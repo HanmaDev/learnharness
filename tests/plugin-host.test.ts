@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { createPluginHost, isPluginHostError, PluginHostError } from "../src/server/plugin-host.ts";
 import type { PluginHostDependencies } from "../src/server/plugin-host.ts";
 import type { PluginBackendContext, PluginLearningData, PluginInference } from "../src/core/plugins.ts";
@@ -464,4 +465,54 @@ test("document conversion preserves ordinary conversion errors and host disposal
 	const rejected = assert.rejects(f.host.convertDocument("example", documentRequest()), status(503));
 	await f.host.dispose(); assert.equal(captured.aborted, true);
 	pending.resolve(documentResult); await rejected;
+});
+
+// Fork (2026-12-12, launch speed): regularFile no longer calls realpathSync per segment and
+// snapshot reads the files its own walk reached. Links, Windows junctions included, stay refused.
+test("a junction in a plugin's assets is refused at discovery and when it replaces assets later", async t => {
+	const f = fixture(t);
+	const outside = path.join(f.root, "outside");
+	fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, "secret.txt"), "SECRET");
+	const linked = f.plugin("linked", { backend: undefined, main: "main.js" });
+	fs.writeFileSync(path.join(linked, "main.js"), "export const v = 1");
+	fs.mkdirSync(path.join(linked, "assets"));
+	fs.symlinkSync(outside, path.join(linked, "assets", "inner"), "junction");
+	const swapped = f.plugin("swapped", { backend: undefined, main: "main.js" });
+	fs.writeFileSync(path.join(swapped, "main.js"), "export const v = 1");
+	fs.mkdirSync(path.join(swapped, "assets")); fs.writeFileSync(path.join(swapped, "assets", "secret.txt"), "public");
+	await f.host.initialize();
+	await f.host.setEnabled("linked", true); await f.host.setEnabled("swapped", true);
+	const linkedInfo = f.host.list().find(p => p.id === "linked")!;
+	assert.equal(linkedInfo.status, "error");
+	assert.match(linkedInfo.error!, /Symlinks are not allowed/);
+	assert.equal(Buffer.from(f.host.asset("swapped", ["assets", "secret.txt"]).bytes).toString(), "public");
+	fs.rmSync(path.join(swapped, "assets"), { recursive: true });
+	fs.symlinkSync(outside, path.join(swapped, "assets"), "junction");
+	assert.throws(() => f.host.asset("swapped", ["assets", "secret.txt"]), status(404));
+	fs.rmSync(path.join(swapped, "assets"));
+	fs.mkdirSync(path.join(swapped, "assets"));
+	fs.symlinkSync(path.join(outside, "secret.txt"), path.join(swapped, "assets", "secret.txt"), "junction");
+	assert.throws(() => f.host.asset("swapped", ["assets", "secret.txt"]), status(404));
+});
+
+test("loading a plugin does not resolve a real path per package file", async t => {
+	const cjsFs = createRequire(import.meta.url)("node:fs") as typeof fs;
+	const original = cjsFs.realpathSync;
+	let calls = 0;
+	cjsFs.realpathSync = Object.assign((...args: Parameters<typeof fs.realpathSync>) => { calls++; return original(...args); }, { native: original.native }) as typeof fs.realpathSync;
+	syncBuiltinESMExports();
+	t.after(() => { cjsFs.realpathSync = original; syncBuiltinESMExports(); });
+	const callsFor = async (assets: number) => {
+		const f = fixture(t);
+		const dir = f.plugin("example", { backend: undefined, main: "main.js" });
+		fs.writeFileSync(path.join(dir, "main.js"), "export const v = 1");
+		fs.mkdirSync(path.join(dir, "assets", "fonts"), { recursive: true });
+		for (let i = 0; i < assets; i++) fs.writeFileSync(path.join(dir, "assets", "fonts", `font-${i}.woff2`), `font ${i}`);
+		calls = 0;
+		await f.host.initialize(); await f.host.setEnabled("example", true);
+		assert.equal(f.host.list()[0]!.status, "active");
+		assert.equal(Buffer.from(f.host.asset("example", ["assets", "fonts", "font-0.woff2"]).bytes).toString(), "font 0");
+		return calls;
+	};
+	assert.equal(await callsFor(40), await callsFor(1));
 });

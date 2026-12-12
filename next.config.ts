@@ -10,7 +10,14 @@ const nextConfig: NextConfig = {
 	// Leave multipart headroom above the 25 MiB file allowance. This is a
 	// proxy buffer, not a rejection gate: the import route also bounds reads,
 	// validates actual file bytes and handles incomplete multipart bodies.
-	experimental: { proxyClientMaxBodySize: MAX_IMPORT_BODY_BYTES },
+	experimental: {
+		proxyClientMaxBodySize: MAX_IMPORT_BODY_BYTES,
+		// Fork (2026-12-12, launch speed): don't load every page's server code before the
+		// first page. Measured on the packaged server: the first page comes 0.3 s sooner
+		// (1.34 → 1.05 s after start), and first visits to the other pages cost the same
+		// as before (docs/fork-plans/launch-speed-plan.md).
+		preloadEntriesOnStart: false,
+	},
 	// Desktop target (Electron wrapper, 2026-09-17): standalone output = a
 	// self-contained .next/standalone/server.js the Electron shell spawns
 	// on 127.0.0.1. Harmless for plain web deploys (extra build output).

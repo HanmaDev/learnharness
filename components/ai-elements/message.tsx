@@ -433,13 +433,15 @@ MessageResponse.displayName = "MessageResponse";
 /** Recovery is a tool-text presentation concern, not a shape/answer-data
  * transform. Completed tool text shares MessageResponse's static default,
  * without applying tool-specific source recovery to ordinary prose. */
-export function ToolContentResponse({ children, ...props }: MessageResponseProps) {
+// Fork (2026-12-12, input speed): memo, so a form's keystroke doesn't redo an
+// unchanged question's or option's text (fix E in docs/fork-plans/launch-speed-plan.md).
+export const ToolContentResponse = memo(function ToolContentResponse({ children, ...props }: MessageResponseProps) {
   return (
     <MessageResponse {...props}>
       {typeof children === "string" ? repairMathForDisplay(children) : children}
     </MessageResponse>
   );
-}
+});
 
 export type MessageToolbarProps = ComponentProps<"div">;
 

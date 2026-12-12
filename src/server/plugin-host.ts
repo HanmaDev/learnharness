@@ -143,18 +143,23 @@ function writeState(filename: string, state: State): void {
 		fs.renameSync(temp, filename);
 	} finally { if (exists(temp)) fs.unlinkSync(temp); }
 }
+// Fork (2026-12-12, launch speed): every segment below the root is lstat'd and refused if it
+// is a link. That is the same test Node's (JavaScript) realpathSync uses to decide what to
+// follow, so the file's real path is always the root's real path plus these segments, and the
+// realpathSync of the root and of each segment that used to follow checked nothing new. lstat
+// reports symlinks, drive-letter junctions and AppExecLinks as links; volume mount points,
+// cloud placeholders and hard links are not links to it, so they passed the old check too.
+// On Windows each realpathSync lstat'd every folder from the drive root down: ~28 ms per file,
+// ~10 s of every launch for the ~320 core-plugin files (docs/fork-plans/launch-speed-plan.md).
 function regularFile(root: string, relative: string): string {
 	const segments = relative.split("/");
 	if (!segments.every(safeSegment)) throw new Error("Invalid plugin file path");
+	pluginRoot(root);
 	let current = root;
-	if (!fs.lstatSync(root).isDirectory() || fs.lstatSync(root).isSymbolicLink()) throw new Error("Unsafe plugin directory");
-	const realRoot = fs.realpathSync(/* turbopackIgnore: true */ root);
 	for (let i = 0; i < segments.length; i++) {
 		current = path.join(current, segments[i]!);
 		const stat = fs.lstatSync(current);
 		if (stat.isSymbolicLink() || (i === segments.length - 1 ? !stat.isFile() : !stat.isDirectory())) throw new Error("Symlinks and non-files are not plugin assets");
-		const real = fs.realpathSync(/* turbopackIgnore: true */ current);
-		if (!real.startsWith(realRoot + path.sep)) throw new Error("Plugin file escapes its package");
 	}
 	return current;
 }
@@ -170,15 +175,19 @@ function snapshot(rootDirectory: string, id: string, appVersion: string, origin:
 	const files = new Map<string, Buffer>();
 	const manifestBytes = fs.readFileSync(/* turbopackIgnore: true */ regularFile(directory, "manifest.json"));
 	const manifest = Object.freeze(parsePluginManifest(JSON.parse(manifestBytes.toString("utf8")), id, appVersion));
+	// Fork (2026-12-12, launch speed): this walk lstats every entry, refuses links and only
+	// recurses into real directories, so each file it reaches has already passed the same
+	// segment-by-segment test regularFile makes. It is read directly, not walked again.
 	function collect(relative: string): void {
 		for (const name of fs.readdirSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ directory, relative)).sort()) {
 			if (!safeSegment(name) || (!relative && name === "data")) continue;
 			const file = relative ? `${relative}/${name}` : name;
-			const stat = fs.lstatSync(path.join(directory, file));
+			const filePath = path.join(/* turbopackIgnore: true */ directory, file);
+			const stat = fs.lstatSync(filePath);
 			if (stat.isSymbolicLink()) throw new Error(`Symlinks are not allowed in plugin package files: ${file}`);
 			if (stat.isDirectory()) {
 				if (file === "assets" || file.startsWith("assets/")) collect(file);
-			} else if (stat.isFile()) files.set(file, fs.readFileSync(/* turbopackIgnore: true */ regularFile(directory, file)));
+			} else if (stat.isFile()) files.set(file, fs.readFileSync(/* turbopackIgnore: true */ filePath));
 			else throw new Error(`Invalid plugin file: ${file}`);
 		}
 	}

@@ -149,8 +149,25 @@ export function healOverescapedCommands(text: string): string {
 	return text.includes("\\\\") ? mapMathContent(text, recoverCommandRuns) : text;
 }
 
+// Fork (2026-12-12, input speed): the repair parses the Markdown several times
+// (micromark), and answer forms re-render every question and option on each
+// keystroke: the 38-question placement test spent ~6 ms of each key here.
+// It's a pure function of the text, so recent results are kept, oldest
+// dropped first (docs/fork-plans/launch-speed-plan.md, fix E).
+const REPAIR_CACHE_SIZE = 500;
+const repaired = new Map<string, string>();
+
 /** Presentation-only, language-independent recovery. Shape parsing, saved
  * identities, grading and model history must use the unprojected source. */
 export function repairMathForDisplay(text: string): string {
-	return healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text)));
+	const hit = repaired.get(text);
+	if (hit !== undefined) {
+		repaired.delete(text);
+		repaired.set(text, hit);
+		return hit;
+	}
+	const out = healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text)));
+	repaired.set(text, out);
+	if (repaired.size > REPAIR_CACHE_SIZE) repaired.delete(repaired.keys().next().value!);
+	return out;
 }
