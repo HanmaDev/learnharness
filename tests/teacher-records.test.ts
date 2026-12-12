@@ -1,12 +1,13 @@
 /** Fork (2026-11-09): the teacher manages Zadaci and makes cards on request. */
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { PATHS } from "../config.ts";
 import { chatStore } from "../src/store/chats.ts";
 import { logAttempt, problemLog } from "../src/server/problems.ts";
-import { makeCardsFor, planStepsText, problemEditFor, problemListText } from "../src/server/teacher-records.ts";
+import { makeCardsFor, planStepsText, problemEditFor, problemListText, problemStatsText } from "../src/server/teacher-records.ts";
 import { resolveDate } from "../src/core/problems.ts";
 
 const file = path.join(PATHS.data, "problems.json");
@@ -60,6 +61,47 @@ describe("teacher: problem log", () => {
 	});
 });
 
+describe("teacher: problem_log_stats", () => {
+	it("counts the whole log by default, joins archive sub-topics, and filters by scope, category and since", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-archive-"));
+		const prev = process.env.LH_ARCHIVE_DIR;
+		try {
+			fs.writeFileSync(
+				path.join(dir, "podaci.json"),
+				JSON.stringify({ zadaci: [{ id: "S_1", oblasti: ["Algebra", "Polinomi", "Teorija brojeva"] }, { id: "S_2", oblasti: ["Geometrija", "Trigonometrija"] }, { id: "S_4" }] }),
+			);
+			process.env.LH_ARCHIVE_DIR = dir;
+			logAttempt({ source: "DMS arhiva", reference: "S 1", trackerId: "S_1", branch: "Algebra", outcome: "hint", note: "pao na: ideja", chatId: chat.id });
+			logAttempt({ source: "DMS arhiva", reference: "S 2", trackerId: "S_2", outcome: "clean", chatId: other.id });
+			logAttempt({ source: "Zbirka", reference: "S 3", category: "skola", outcome: "slow", chatId: other.id });
+			logAttempt({ source: "DMS arhiva", reference: "S 4", trackerId: "S_4", outcome: "clean", chatId: other.id });
+
+			const all = problemStatsText(chat.id, {});
+			assert.match(all, /ceo dnevnik/, "scope all by default");
+			assert.match(all, /^\| Algebra \| \d+ \|/m);
+			assert.match(all, /^\| Geometrija \| 1 \|/m, "no branch → the archive's main area");
+			assert.match(all, /^\| Polinomi \| 1 \| 1 \| 0 \/ 0 \/ 1 \/ 0 \/ 0 \| premalo podataka \(1\) \| 1 \/ 0 \/ 0 \|$/m);
+			assert.match(all, /^\| Trigonometrija \| 1 \|/m);
+			assert.doesNotMatch(all, /^\| Teorija brojeva \|/m, "a second main area is not a sub-topic");
+			assert.doesNotMatch(all, /Arhiva zadataka nije dostupna/);
+			assert.match(all, /^\| bez oblasti \| \d+ \|/m, "an archive record without areas doesn't break the count");
+
+			const course = problemStatsText(chat.id, { scope: "course" });
+			assert.match(course, /samo ova sesija/);
+			assert.doesNotMatch(course, /Trigonometrija/, "another session's problem is out of scope course");
+			assert.match(problemStatsText(chat.id, { category: "skola" }), /kategorija: Matematika — škola · od početka: \d+ zadat/);
+			assert.match(problemStatsText(chat.id, { category: "nope" }), /Unknown category "nope". Categories: skola/);
+			assert.match(problemStatsText(chat.id, { since: "12.12.2026" }), /since must be a date/);
+			assert.equal(problemStatsText(chat.id, { since: "2999-01-01" }), "No attempted problems match.");
+			assert.match(problemStatsText(chat.id, { scope: "course", since: "2999-01-01" }), /Try scope "all"/);
+		} finally {
+			if (prev === undefined) delete process.env.LH_ARCHIVE_DIR;
+			else process.env.LH_ARCHIVE_DIR = prev;
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("teacher: cards", () => {
 	it("adds explain cards to this course's deck, all-or-nothing", () => {
 		assert.match(planStepsText(chat.id), /inv: Inverzne funkcije/, "steps in Latin");
@@ -86,18 +128,18 @@ describe("teacher: which agents get the tools", () => {
 	it("teaching and practice sessions get the log and card tools (practice: its own deck); the prober gets none", async () => {
 		const { agentAids } = await import("../src/server/aids.ts");
 		const teach = agentAids(chat.id);
-		assert.ok(teach.problemList && teach.problemEdit && teach.makeCards && teach.cardList && teach.cardEdit);
+		assert.ok(teach.problemList && teach.problemStats && teach.problemEdit && teach.makeCards && teach.cardList && teach.cardEdit);
 		assert.equal(teach.cardDeck, "course");
 		const practice = chatStore.createChat("teacher records practice", "practice");
 		try {
 			const aids = agentAids(practice.id);
-			assert.ok(aids.problemList && aids.problemEdit, "practice manages the log");
+			assert.ok(aids.problemList && aids.problemStats && aids.problemEdit, "practice manages the log and reads its stats");
 			assert.ok(aids.makeCards && aids.cardList && aids.cardEdit, "practice has its own deck (fork, 2026-11-16)");
 			assert.equal(aids.cardDeck, "practice");
 		} finally {
 			fs.rmSync(path.join(PATHS.chats, `${practice.id}.json`), { force: true });
 		}
 		const prober = agentAids();
-		assert.equal(prober.problemEdit ?? prober.makeCards ?? prober.logProblem ?? prober.cardEdit, undefined, "the prober gets none");
+		assert.equal(prober.problemEdit ?? prober.problemStats ?? prober.makeCards ?? prober.logProblem ?? prober.cardEdit, undefined, "the prober gets none");
 	});
 });

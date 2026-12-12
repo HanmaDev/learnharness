@@ -10,7 +10,7 @@ import { fieldsMatch, parseArchiveQuery, titleFields } from "./tracker-match.ts"
 import { effectiveSettings, stores } from "./stores.ts";
 import { agentAccessMode, webSearchEnabled } from "../core/settings-resolution.ts";
 import { searchProvider } from "./search.ts";
-import { makeCardsFor, planStepsText, problemEditFor, problemListText } from "./teacher-records.ts";
+import { makeCardsFor, planStepsText, problemEditFor, problemListText, problemStatsText } from "./teacher-records.ts";
 import { cardEditFor, cardListText } from "./card-agent.ts";
 import type { AgentAids, MakeCardInput } from "../agent/tools/aids.ts";
 import { wolframAvailable, wolframLlmQuery } from "./wolfram.ts";
@@ -58,6 +58,7 @@ export function agentAids(chatId?: string): AgentAids {
 					...(trackerAvailable() ? { trackerLookup } : {}),
 					// Fork (2026-11-09): the learner's records, changed on request.
 					problemList: (f) => problemListText(chatId, f),
+					problemStats: (input) => problemStatsText(chatId, input),
 					problemEdit: (input) => problemEditFor(chatId, input),
 					// Cards (fork, 2026-11-16): every session has a deck — a course's
 					// on its plan steps, a practice session's on topic labels — and

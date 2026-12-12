@@ -24,6 +24,8 @@ export interface AgentAids {
 	problemList?: (filter: ProblemListInput) => string;
 	/** Fork (2026-11-09): change Zadaci on the learner's instruction. */
 	problemEdit?: (input: ProblemEditInput) => string;
+	/** Fork (2026-12-12): Zadaci counted by area and sub-topic (read-only). */
+	problemStats?: (input: ProblemStatsInput) => string;
 	/** Fork (2026-11-09): add cards to this session's Kartice deck. */
 	makeCards?: (cards: MakeCardInput[], target: { deck?: string; newDeck?: string }) => string;
 	/** This course's plan steps ("id: title" lines), for make_cards. */
@@ -48,6 +50,12 @@ export interface ProblemListInput {
 	category?: string;
 	scheduledOnly?: boolean;
 	query?: string;
+}
+
+export interface ProblemStatsInput {
+	scope?: "course" | "all";
+	since?: string;
+	category?: string;
 }
 
 export interface ProblemEditInput {
@@ -102,6 +110,7 @@ export function aidTools(aids: AgentAids | undefined): Record<string, AgentTool<
 		...(aids?.logProblem ? { log_problem: createLogProblemTool(aids.logProblem, aids.problemCategories ?? "") } : {}),
 		...(aids?.trackerLookup ? { tracker_problem: createTrackerTool(aids.trackerLookup) } : {}),
 		...(aids?.problemList ? { problem_log_list: createProblemListTool(aids.problemList) } : {}),
+		...(aids?.problemStats ? { problem_log_stats: createProblemStatsTool(aids.problemStats) } : {}),
 		...(aids?.problemEdit ? { problem_log_edit: createProblemEditTool(aids.problemEdit, aids.problemCategories ?? "") } : {}),
 		...(aids?.makeCards ? { make_cards: createMakeCardsTool(aids.makeCards, aids.planSteps ?? "", aids.cardDeck ?? "course") } : {}),
 		...(aids?.cardList ? { card_list: createCardListTool(aids.cardList) } : {}),
@@ -186,6 +195,26 @@ function createProblemListTool(list: (f: ProblemListInput) => string): AgentTool
 			"Read it before changing entries with problem_log_edit, so you edit exactly the ones the learner means.",
 		parameters: problemListInput,
 		execute: serverExecute("problem_log_list", problemListInput, async (f) => list(f)),
+	};
+}
+
+const problemStatsInput = Type.Object({
+	scope: Type.Optional(Type.Union([Type.Literal("all"), Type.Literal("course")], { description: "all = the whole log (default); course = problems worked or planned in this session." })),
+	since: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD: only problems first attempted on or after this day." })),
+	category: Type.Optional(Type.String({ description: "Only this category id." })),
+});
+
+function createProblemStatsTool(stats: (i: ProblemStatsInput) => string): AgentTool<typeof problemStatsInput> {
+	return {
+		name: "problem_log_stats",
+		label: "problem_log_stats",
+		description:
+			"Progress counts from the learner's problem log (Zadaci), read-only: two Markdown tables with Serbian labels, by area (branch) and by sub-topic " +
+			"(from the problem archive, through trackerId). Per group: problems, attempts, first-attempt outcomes (čisto / sporo / hint / pročitao / nerešeno), " +
+			"solved alone at the first try (clean or slow; \"premalo podataka (n)\" under 5 problems) and where attempts failed, from notes starting " +
+			"\"pao na: ideja / izvođenje / zapis\" (every attempt). Use it for an overview of how the learner is doing; problem_log_list is for single entries.",
+		parameters: problemStatsInput,
+		execute: serverExecute("problem_log_stats", problemStatsInput, async (i) => stats(i)),
 	};
 }
 

@@ -195,6 +195,16 @@ export function trackerFacets(): TrackerFacets {
 	};
 }
 
+/** problem_log_stats (fork, 2026-12-12): an archive problem's main area and
+ *  sub-topics — oblasti after the first, without main-area names (a second
+ *  main area, which the Arhiva filter skips too). null = unknown id. */
+export function trackerAreas(id: string): { area: string | null; subtopics: string[] } | null {
+	const p = load()?.byId.get(id);
+	if (!p) return null;
+	const areas = Array.isArray(p.oblasti) ? p.oblasti.filter((t): t is string => typeof t === "string") : [];
+	return { area: areas[0] ?? null, subtopics: areas.slice(1).filter((t) => !MAIN.includes(t)) };
+}
+
 export interface TrackerProblemDetail extends TrackerProblem {
 	/** The competition's own title, e.g. "Matematika, B kategorija — 2. razred, opštinsko takmičenje, 2022/2023". */
 	name: string;
