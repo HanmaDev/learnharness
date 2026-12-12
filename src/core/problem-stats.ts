@@ -164,6 +164,16 @@ const plural = (n: number, one: string, few: string, many: string) => {
 	return `${n} ${d === 1 && h !== 11 ? one : d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many}`;
 };
 
+/** The plan's note on planned, never-attempted problems (learner, 2026-12-12:
+ *  at the end of the header line), with the count words of the number. */
+const plannedNote = (n: number) => {
+	const d = n % 10;
+	const h = n % 100;
+	if (d === 1 && h !== 11) return `(${n} planiran, još nerađen zadatak nije uračunat.)`;
+	if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return `(${n} planirana, još nerađena zadatka nisu uračunata.)`;
+	return `(${n} planiranih, još nerađenih nije uračunato.)`;
+};
+
 /** „98/105 (93%)“, or „premalo podataka (4)“ under STATS_MIN_PROBLEMS. */
 export function aloneShare(g: StatsGroup): string {
 	if (g.problems < STATS_MIN_PROBLEMS) return `premalo podataka (${g.problems})`;
@@ -191,8 +201,8 @@ export function problemStatsMarkdown(s: ProblemStats, h: ProblemStatsHeader): st
 		h.category ? `kategorija: ${h.category}` : "sve kategorije",
 		h.since ? `prvi pokušaj od ${h.since}` : "od početka",
 	].join(" · ");
-	const lines = [`Pregled zadataka — ${filters}: ${plural(s.total.problems, "zadatak", "zadatka", "zadataka")}, ${plural(s.total.attempts, "pokušaj", "pokušaja", "pokušaja")}.`];
-	if (s.unattempted) lines.push(`Planirani zadaci bez pokušaja nisu uračunati: ${s.unattempted}.`);
+	const header = `Pregled zadataka — ${filters}: ${plural(s.total.problems, "zadatak", "zadatka", "zadataka")}, ${plural(s.total.attempts, "pokušaj", "pokušaja", "pokušaja")}.`;
+	const lines = [s.unattempted ? `${header} ${plannedNote(s.unattempted)}` : header];
 	lines.push(
 		"",
 		"### Po oblastima",

@@ -26,7 +26,7 @@ Parameters, all optional:
 
 ## Counting
 
-- A problem is a log entry with at least one attempt. Planned entries that were never attempted are not counted; a line under the header says how many were left out (learner, after review: its own line, correct for any number).
+- A problem is a log entry with at least one attempt. Planned entries that were never attempted are not counted; the end of the header line says how many were left out, in the plan's wording (learner, after review). The words follow the number: „(1 planiran, još nerađen zadatak nije uračunat.)“, „(3 planirana, još nerađena zadatka nisu uračunata.)“, „(8 planiranih, još nerađenih nije uračunato.)“.
 - **Area**: the entry's `branch`, matched to the app's list (`Algebra`, `Analiza`, `Geometrija`, `Kombinatorika`, `Teorija brojeva`, `Verovatnoća`, `Fizika`, `Ostalo`) ignoring case. Without a branch: the archive's main area through `trackerId`, else „bez oblasti“. Any other branch text is its own row.
 - **Sub-topics**: the archive problem's areas after the first (`oblasti[1:]`), without main-area names, which the archive uses for a second main area (the Arhiva filter skips them too). A problem with two sub-topics counts in both, so this table has no total row; a note under it says so. No `trackerId`, an id the archive doesn't have, no sub-topics, or no archive on this computer → „bez podoblasti“. When the archive is missing, a line says the sub-topics are unknown.
 - **First attempt**: the earliest attempt by time.
@@ -42,8 +42,7 @@ Parameters, all optional:
 ## Result (example)
 
 ```
-Pregled zadataka — ceo dnevnik · sve kategorije · od početka: 253 zadatka, 254 pokušaja.
-Planirani zadaci bez pokušaja nisu uračunati: 8.
+Pregled zadataka — ceo dnevnik · sve kategorije · od početka: 253 zadatka, 254 pokušaja. (8 planiranih, još nerađenih nije uračunato.)
 
 ### Po oblastima
 | Oblast | Zadataka | Pokušaja | Prvi pokušaj (čisto / sporo / hint / pročitao / nerešeno) | Sam na prvom | Pao na, svi pokušaji (ideja / izvođenje / zapis) |

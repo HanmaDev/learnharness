@@ -123,8 +123,7 @@ describe("problem_log_stats: counting", () => {
 describe("problem_log_stats: Markdown", () => {
 	it("renders Serbian tables, ready to show", () => {
 		const md = problemStatsMarkdown(problemStats(entries(), {}, archive), { scope: "all" });
-		assert.match(md, /^Pregled zadataka — ceo dnevnik · sve kategorije · od početka: 10 zadataka, 11 pokušaja\.$/m);
-		assert.match(md, /^Planirani zadaci bez pokušaja nisu uračunati: 1\.$/m);
+		assert.match(md, /^Pregled zadataka — ceo dnevnik · sve kategorije · od početka: 10 zadataka, 11 pokušaja\. \(1 planiran, još nerađen zadatak nije uračunat\.\)$/m);
 		assert.match(md, /^### Po oblastima$/m);
 		assert.match(md, /^\| Oblast \| Zadataka \| Pokušaja \| Prvi pokušaj \(čisto \/ sporo \/ hint \/ pročitao \/ nerešeno\) \| Sam na prvom \| Pao na, svi pokušaji \(ideja \/ izvođenje \/ zapis\) \|$/m);
 		assert.match(md, /^\| Algebra \| 6 \| 7 \| 3 \/ 1 \/ 1 \/ 1 \/ 0 \| 4\/6 \(67%\) \| 1 \/ 1 \/ 0 \|$/m);
@@ -143,12 +142,17 @@ describe("problem_log_stats: Markdown", () => {
 		const one = [entry([["clean", 4]], { branch: "Algebra" })];
 		const md = problemStatsMarkdown(problemStats(one, { since: "2026-12-01" }, null), { scope: "course", category: "Matematika — takmičenja", since: "2026-12-01" });
 		assert.match(md, /^Pregled zadataka — samo ova sesija · kategorija: Matematika — takmičenja · prvi pokušaj od 2026-12-01: 1 zadatak, 1 pokušaj\.$/m);
-		assert.doesNotMatch(md, /Planirani zadaci/);
+		assert.doesNotMatch(md, /planiran/);
 		assert.match(md, /Arhiva zadataka nije dostupna na ovom računaru, pa su podoblasti nepoznate\./);
 		const words = (k: number) => problemStatsMarkdown(problemStats(Array.from({ length: k }, () => entry([["clean", 4]])), {}, null), { scope: "all" }).split("\n")[0];
 		assert.match(words(2)!, /: 2 zadatka, 2 pokušaja\./);
 		assert.match(words(11)!, /: 11 zadataka, 11 pokušaja\./);
 		assert.match(words(21)!, /: 21 zadatak, 21 pokušaj\./);
 		assert.match(words(22)!, /: 22 zadatka, 22 pokušaja\./);
+		const planned = (k: number) => problemStatsMarkdown(problemStats([entry([["clean", 4]]), ...Array.from({ length: k }, () => entry([]))], {}, null), { scope: "all" }).split("\n")[0];
+		assert.match(planned(3)!, /1 pokušaj\. \(3 planirana, još nerađena zadatka nisu uračunata\.\)$/);
+		assert.match(planned(8)!, /1 pokušaj\. \(8 planiranih, još nerađenih nije uračunato\.\)$/, "the plan's own wording");
+		assert.match(planned(11)!, /\(11 planiranih, još nerađenih nije uračunato\.\)$/);
+		assert.match(planned(21)!, /\(21 planiran, još nerađen zadatak nije uračunat\.\)$/);
 	});
 });
