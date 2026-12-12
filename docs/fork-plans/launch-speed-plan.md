@@ -186,3 +186,13 @@ The question and option texts no longer re-render on a keystroke (React commit p
 - **The new build's cold start isn't measured yet.** A freshly built or copied folder starts warm, so the honest number comes from the `startup:` line in main.log on a normal launch, or from timing `cold-new` and `cold-old` copies again after they have sat idle.
 - Caveat on the earlier "13.9 → 2.2–2.6 s": those stand-in runs came after the cold run, so part of that gain was the warm cache.
 - On Python's cold standard library tree, reading a file for the first time cost ~4.7 ms (likely the antivirus scanning it) while a cold `lstat` cost ~0.2 ms. The old build's cold `lstat` cost (~27 ms per looked-up file) doesn't match that, so how much the fix saves cold is still open.
+
+## Real launch after install (2026-12-12 19:21)
+
+`startup: app ready 0.3 s · startup window 1.1 s · device check 1.2 s · backup 2.1 s · server spawned 2.1 s · server Ready 5.4 s · server up 16.6 s · window shown 16.8 s`
+
+- From main.log, server start to first page: this launch 14.5 s. Today's two earlier launches took 16.7 and 18.3 s; November and December launches took 16–36 s, mostly 20–24 s.
+- The rare relaunch within a minute of the previous one took 2.1–4.6 s even on the old build. So most of a normal launch is a **cold-file cost** that warm measurements don't show.
+- In this launch, Next was Ready 3.3 s after spawn. The first page then waited ~8.6 s before its handler ran (the awaited `initializePlugins` in `instrumentation.ts`, plus whatever else loads first) and took 2.6 s to render.
+- Defender's last signature update was at 14:14, so signature updates don't explain when folders go cold.
+- **Next step:** a CPU profile of a cold start of the new build (the `cold-new` copy after it has sat idle, or `measure-start.mjs --prof` on the installed folder before the next launch), to see where those ~11 s go now that the plugin check is out of the way.
