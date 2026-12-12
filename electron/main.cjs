@@ -315,6 +315,46 @@ function startServer(port) {
 	});
 }
 
+// Fork (2026-12-12, launch speed): read the server's files many at a time before the
+// server needs them, in a separate Node-mode process (electron/prewarm.cjs). A launch
+// after the app has sat unused for a while otherwise spends ~11 s opening them one by one.
+let prewarmProcess = null;
+function startPrewarm() {
+	try {
+		const child = spawn(process.execPath, [path.join(__dirname, "prewarm.cjs"), path.dirname(serverEntry())], {
+			env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", UV_THREADPOOL_SIZE: "32" },
+			stdio: ["ignore", "pipe", "pipe"],
+			windowsHide: true,
+		});
+		prewarmProcess = child;
+		let reported = false;
+		child.stdout.on("data", (buf) => {
+			const line = buf.toString().trim();
+			if (!line) return;
+			reported = true;
+			markStartup("prewarm done");
+			log(line);
+		});
+		child.stderr.on("data", (buf) => buf.toString().trimEnd().split("\n").forEach((line) => line && log(`prewarm: ${line}`)));
+		child.on("error", (err) => log(`prewarm failed: ${err?.message ?? err}`));
+		child.on("exit", (code, signal) => {
+			if (prewarmProcess === child) prewarmProcess = null;
+			if (!reported && !quitting) log(`prewarm exited without a result (code=${code} signal=${signal})`);
+		});
+	} catch (err) {
+		log(`prewarm failed: ${err?.message ?? err}`);
+	}
+}
+function stopPrewarm() {
+	const child = prewarmProcess;
+	prewarmProcess = null;
+	try {
+		child?.kill();
+	} catch {
+		/* already gone */
+	}
+}
+
 /** No "ready" event exists — poll until the server answers (docs-confirmed). */
 function waitUntilUp(url, tries = 150) {
 	return new Promise((resolve, reject) => {
@@ -882,11 +922,17 @@ async function main() {
 	// The child must not outlive us — cover every quit path.
 	app.on("before-quit", () => {
 		quitting = true;
+		stopPrewarm();
 		killServer();
 	});
 	process.on("exit", killServer);
+	process.on("exit", stopPrewarm);
 	process.on("SIGHUP", killServer);
 
+	// First thing, so the files are warm by the time the server is spawned (~2 s in).
+	// setImmediate: main() starts while this file is still loading, before the
+	// declarations further down (prewarmProcess, startupMarks) exist.
+	if (!process.env.LH_DEV_URL) setImmediate(startPrewarm);
 	await app.whenReady();
 	markStartup("app ready");
 	// Only the packaged app waits for its own server; dev points at a running one.

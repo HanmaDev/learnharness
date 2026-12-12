@@ -196,3 +196,51 @@ The question and option texts no longer re-render on a keystroke (React commit p
 - In this launch, Next was Ready 3.3 s after spawn. The first page then waited ~8.6 s before its handler ran (the awaited `initializePlugins` in `instrumentation.ts`, plus whatever else loads first) and took 2.6 s to render.
 - Defender's last signature update was at 14:14, so signature updates don't explain when folders go cold.
 - **Next step:** a CPU profile of a cold start of the new build (the `cold-new` copy after it has sat idle, or `measure-start.mjs --prof` on the installed folder before the next launch), to see where those ~11 s go now that the plugin check is out of the way.
+
+## Cold start, profiled (2026-12-12 20:12)
+
+The `cold-new` and `cold-old` copies sat idle for ~55 minutes and then started cold. The first page came at 13.1 s for the new build and 11.7 s for the old: the plugin fix doesn't help cold.
+
+- **Nearly all of it is opening and reading files:** `open` 6.3 s + `readFileUtf8` 5.2 s of 13.1 s. Up to its first page, the server reads 1,374 files (28 MB).
+
+| Cause (new build, cold) | Time | Files |
+|---|---|---|
+| AI-provider library `@earendil-works/pi-ai` + the OpenAI SDK, imported at startup | 4.35 s | ~500 |
+| Next's own server code | 3.9 s | 377 |
+| Reading every core-plugin asset (plugin snapshot) | 2.6 s | 307 (11.6 MB) |
+| Page code for the first render | 1.7 s | 31 (6.5 MB) |
+
+- The cost is mostly **per file opened (~8 ms cold)**, not per byte: likely the antivirus checking each file the first time it's opened after a while. A folder goes cold again after roughly an hour unused, and every normal launch starts cold.
+- **Parallel reads hide it.** I read the same 1,371 files in parallel (32 at a time) from the installed folder after it had sat idle: 0.93 s cold, 47 ms warm. The server started from that folder then served its first page in 1.8 s, against ~13 s cold without it.
+
+### Proposed fix F: prewarm the server's files at launch
+
+- At app ready (0.3 s), `electron/main.cjs` starts a small helper process. It runs Electron as Node with a 32-thread pool and reads the listed files in parallel, discarding the bytes. It isn't awaited, and it's killed on quit.
+- By the time the server is spawned (~2.1 s: startup window, device check, backup), most files are warm.
+- Expected: window shown at ~4 s instead of ~17 s, ~4x.
+- The list is the files the server reads up to its first page, plus `.next/static` (the window's own scripts).
+- Nothing about what the server reads or checks changes. If the list is missing or stale, the launch is just as slow as today.
+- Not planned, because the prewarm hides them: lazy loading of pi-ai and lazy plugin assets.
+- Step D (spawning the server earlier) stays a separate question.
+
+**Decision (2026-12-12):** the list is recorded at build time, not at runtime.
+
+### Fix F as built
+
+- `scripts/record-prewarm-list.mjs` runs in the build after the smoke test.
+  - It boots the staged server the way the app does: Electron's Node, a throwaway home and data folder, and the desktop secret.
+  - It loads `/` and the API routes the home page asks for first.
+  - `scripts/prewarm-recorder.cjs` (loaded with `--require`) records every file the server opens or reads in its own folder, in first-use order.
+  - The scripts, styles and fonts that the home page's HTML refers to are added after them.
+  - Output: `.next/standalone/prewarm-files.txt`. The build fails if fewer than 200 server files were recorded.
+- `electron/prewarm.cjs` reads the list and reads the files 32 at a time. It drops any entry that leaves the server folder, and it prints one line: `prewarm: read/listed files, MB, ms`.
+- `electron/main.cjs` starts it first thing in `main()`, one tick after the file has loaded. It runs as a separate Node-mode process with `UV_THREADPOOL_SIZE=32` and is killed on quit.
+  - Its line goes to `main.log`.
+  - It adds a `prewarm done` step to the startup line.
+- Tests are in `tests/desktop-prewarm.test.ts`: the reader, the recorder, and the spawn arguments.
+- **After review:**
+  - The step also runs in the release workflow and in the documented Windows/Linux steps (`docs/desktop-release.md`), not only in `desktop:dist`.
+  - The `package.json` files Node reads on the way to each file are added (`scripts/lib/prewarm-list.mjs`). Node reads them internally, where the recorder can't see them.
+  - The sidebar's `/api/cards`, `/api/problems` and `/api/events` are loaded too.
+  - A prewarm that fails or exits without its line is now logged.
+  - Result: 1,557 files (1,412 read by the server, 59 `package.json`, 86 page assets), 42 MB. The packaged script reads them from inside `app.asar` (49 ms warm).

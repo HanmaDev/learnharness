@@ -30,7 +30,8 @@ Build **on each target OS**. Next traces native binaries for its build machine; 
 4. `node scripts/smoke-provider-runtime.mjs` — check the **fresh trace before curation**, including native provider initialization and fixture payloads, not real sign-in/generation.
 5. `node scripts/build-server.mjs` — copy static assets, validate prompt assets, refuse known data/credential leaks and external-module links that do not resolve to top-level packages in the standalone payload, and remove only standalone-root old installers/development Electron.
 6. `node scripts/smoke-server.mjs --electron` — check renderer/demo dependencies, providers, gzip backpressure, and isolated standalone HTTP boot under Electron's Node.
-7. Package with Electron Builder using the appropriate local/release policy below.
+7. `node scripts/record-prewarm-list.mjs` — boot the standalone server once and write `prewarm-files.txt`, the files the app reads in parallel at launch so a cold start doesn't open them one by one (`electron/prewarm.cjs`). Without it the app still runs, but cold launches are slow.
+8. Package with Electron Builder using the appropriate local/release policy below.
 
 The shell/updater ships in `app.asar`; the server/native renderers ship unpacked as `extraResources`. Pi/PDF/canvas/resvg/Photon dynamic assets are explicitly traced in [`next.config.ts`](../next.config.ts). Keep trace exclusions narrow: broad `dist/**` or `data/**` patterns can remove dependency assets. Curation guards are not a substitute for inspecting a changed payload.
 
@@ -40,9 +41,9 @@ The release workflow also checks providers from the **packaged** payload under h
 
 ### Local packages
 
-`npm run desktop:dist` is the local **signed macOS** path using the `LH_NOTARY` keychain profile and Xcode `DEVELOPER_DIR`. It clears `dist` and `.next/standalone`, builds, checks the fresh provider trace, curates, runs the server smoke under **host Node**, and packages. It does not itself run the Electron-Node/post-package gates or the tag-upload workflow.
+`npm run desktop:dist` is the local **signed macOS** path using the `LH_NOTARY` keychain profile and Xcode `DEVELOPER_DIR`. It clears `dist` and `.next/standalone`, builds, checks the fresh provider trace, curates, runs the server smoke under **host Node**, records the launch prewarm list, and packages. It does not itself run the Electron-Node/post-package gates or the tag-upload workflow.
 
-For Windows/Linux, perform steps 1–6 on that OS, then:
+For Windows/Linux, perform steps 1–7 on that OS, then:
 
 ```sh
 npx electron-builder --win --x64 --publish never    # Windows
