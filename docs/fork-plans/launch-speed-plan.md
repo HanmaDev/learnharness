@@ -244,3 +244,28 @@ The `cold-new` and `cold-old` copies sat idle for ~55 minutes and then started c
   - The sidebar's `/api/cards`, `/api/problems` and `/api/events` are loaded too.
   - A prewarm that fails or exits without its line is now logged.
   - Result: 1,557 files (1,412 read by the server, 59 `package.json`, 86 page assets), 42 MB. The packaged script reads them from inside `app.asar` (49 ms warm).
+
+## Fix F installed (2026-12-13 05:45)
+
+First launch right after installing, compared with the first launch after the previous install (fix E, 2026-12-12 19:21). Both started from freshly installed, unopened files:
+
+| Step | Fix E install | Fix F install |
+|---|---|---|
+| server spawned | 2.1 s | 1.5 s |
+| prewarm done | — | 2.1 s (1,557 files, 42 MB, read in 1.7 s; 49 ms when warm) |
+| server Ready | 5.4 s | 2.2 s |
+| server up (first page) | 16.6 s | 4.6 s |
+| window shown | 16.8 s | **4.8 s** |
+
+The prewarm took 1.7 s instead of 0.05 s, so the files were cold, and the server didn't pay for it. About 1.5 s is still left between Ready and the first page, compared with a warm first GET of ~0.9 s. A cold launch after a definitions update will show whether that is cold files outside the list.
+
+### What makes the files cold
+
+The "about an hour idle" explanation was wrong. On 2026-12-13 at 05:43, copies last opened at 20:14 the evening before were still warm after 9 h idle. Fresh copies made with `cp` were warm straight away.
+
+What fits every measurement is the antivirus definitions update (Defender event 2000):
+- One came at 20:11:21, a minute before the cold profile at 20:12.
+- None came overnight.
+- They arrive 2–3 times a day here (07:08 and 19:25 on Dec 11; 08:08, 14:14 and 20:11 on Dec 12).
+
+After an update, every file seems to be scanned again on its next open. So the first app launch after each update is a cold launch, and so is the first launch after installing. A controlled A/B (copy without the prewarm against copy with it) is scheduled to run right after the next update.
