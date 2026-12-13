@@ -269,3 +269,15 @@ What fits every measurement is the antivirus definitions update (Defender event 
 - They arrive 2–3 times a day here (07:08 and 19:25 on Dec 11; 08:08, 14:14 and 20:11 on Dec 12).
 
 After an update, every file seems to be scanned again on its next open. So the first app launch after each update is a cold launch, and so is the first launch after installing. A controlled A/B (copy without the prewarm against copy with it) is scheduled to run right after the next update.
+
+### Controlled cold A/B after a definitions update (2026-12-13 09:10)
+
+A definitions update landed at 09:08. Two minutes later, two copies of the installed server (made at 05:47 and warm until then) were started. The node binary and test data were warmed first, so only the server files differed:
+
+| Run | Prewarm | First page | Total |
+|---|---|---|---|
+| A: no prewarm (cold) | — | 13.7 s (listening only at 3.1 s) | **13.7 s** |
+| B: installed app's prewarm, then start | 1.16 s | 1.66 s | **2.8 s** |
+| A again (warm) | — | 0.99 s | 0.99 s |
+
+This confirms the cause: after a definitions update every file is cold again, and copies made hours earlier went from warm to 13.7 s. With the prewarm, a cold first page takes 2.8 s instead of 13.7 s, about 5x faster. In the app the prewarm overlaps the startup window, device check and backup, so less of it shows. The remaining ~0.7 s over warm is probably files outside the list.
